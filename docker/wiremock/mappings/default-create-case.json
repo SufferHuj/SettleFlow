@@ -1,0 +1,18 @@
+{
+  "priority": 10,
+  "request": {
+    "method": "POST",
+    "urlPath": "/external/cases"
+  },
+  "response": {
+    "status": 201,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "transformers": ["response-template"],
+    "jsonBody": {
+      "caseId": "SF-{{randomValue length=8 type='ALPHANUMERIC' uppercase=true}}",
+      "caseUrl": "http://localhost:8089/cases/SF-{{randomValue length=8 type='ALPHANUMERIC' uppercase=true}}"
+    }
+  }
+}

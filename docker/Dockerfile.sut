@@ -1,0 +1,33 @@
+# syntax=docker/dockerfile:1.7
+FROM eclipse-temurin:21-jdk-alpine AS builder
+WORKDIR /workspace
+
+COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties ./
+COPY gradle ./gradle
+COPY build-logic ./build-logic
+COPY config ./config
+COPY sut/build.gradle.kts ./sut/build.gradle.kts
+COPY framework/core/build.gradle.kts ./framework/core/build.gradle.kts
+COPY framework/models/build.gradle.kts ./framework/models/build.gradle.kts
+COPY framework/oracle/build.gradle.kts ./framework/oracle/build.gradle.kts
+COPY framework/clients/build.gradle.kts ./framework/clients/build.gradle.kts
+COPY framework/database/build.gradle.kts ./framework/database/build.gradle.kts
+COPY framework/messaging/build.gradle.kts ./framework/messaging/build.gradle.kts
+COPY framework/testdata/build.gradle.kts ./framework/testdata/build.gradle.kts
+COPY test-suites/build.gradle.kts ./test-suites/build.gradle.kts
+COPY sut/src ./sut/src
+
+RUN chmod +x gradlew && ./gradlew :sut:installDist --no-daemon --no-configuration-cache
+
+FROM eclipse-temurin:21-jre-alpine AS runtime
+RUN addgroup -S settleflow && adduser -S settleflow -G settleflow && apk add --no-cache wget
+WORKDIR /app
+COPY --from=builder /workspace/sut/build/install/sut ./
+RUN chown -R settleflow:settleflow /app
+USER settleflow
+
+EXPOSE 8080
+HEALTHCHECK --interval=5s --timeout=3s --start-period=15s --retries=12 \
+    CMD wget -qO- http://127.0.0.1:8080/healthz | grep -q '"status":"UP"' || exit 1
+
+ENTRYPOINT ["/app/bin/sut"]

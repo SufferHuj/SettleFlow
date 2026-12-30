@@ -1,0 +1,770 @@
+openapi: 3.0.3
+info:
+  title: SettleFlow Reconciliation API
+  version: 1.0.0
+  description: Clean-room merchant acquiring clearing, reconciliation, and settlement service.
+servers:
+  - url: http://localhost:8080
+paths:
+  /healthz:
+    get:
+      summary: Service health probe
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /openapi.yaml:
+    get:
+      summary: OpenAPI specification document
+      responses:
+        "200":
+          description: OpenAPI YAML document
+          content:
+            application/yaml:
+              schema:
+                type: string
+  /api/v1/merchants:
+    post:
+      summary: Create a merchant profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateMerchantRequest"
+      responses:
+        "201":
+          description: Merchant created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MerchantResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "409":
+          $ref: "#/components/responses/Error409"
+    get:
+      summary: List merchants
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Paginated merchant list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MerchantPageResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
+  /api/v1/merchants/{merchantId}:
+    get:
+      summary: Get merchant by ID
+      parameters:
+        - $ref: "#/components/parameters/MerchantId"
+      responses:
+        "200":
+          description: Merchant details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MerchantResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "404":
+          $ref: "#/components/responses/Error404"
+    delete:
+      summary: Delete merchant and associated records
+      parameters:
+        - $ref: "#/components/parameters/MerchantId"
+      responses:
+        "204":
+          description: Merchant deleted
+        "404":
+          $ref: "#/components/responses/Error404"
+  /api/v1/batches:
+    get:
+      summary: List settlement batches
+      parameters:
+        - name: merchantId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/BatchStatus"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Paginated batch list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchPageResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
+  /api/v1/batches/{batchId}:
+    get:
+      summary: Get settlement batch details
+      parameters:
+        - $ref: "#/components/parameters/BatchId"
+      responses:
+        "200":
+          description: Settlement batch details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchResponse"
+        "404":
+          $ref: "#/components/responses/Error404"
+    delete:
+      summary: Delete settlement batch
+      parameters:
+        - $ref: "#/components/parameters/BatchId"
+      responses:
+        "204":
+          description: Batch deleted
+        "404":
+          $ref: "#/components/responses/Error404"
+  /api/v1/batches/{batchId}/items:
+    get:
+      summary: List reconciliation items in a batch
+      parameters:
+        - $ref: "#/components/parameters/BatchId"
+        - name: matchStatus
+          in: query
+          schema:
+            $ref: "#/components/schemas/MatchStatus"
+        - name: paymentRef
+          in: query
+          schema:
+            type: string
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Paginated reconciliation items
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ItemPageResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "404":
+          $ref: "#/components/responses/Error404"
+  /api/v1/batches/{batchId}/items/{itemId}:
+    get:
+      summary: Get reconciliation item details
+      parameters:
+        - $ref: "#/components/parameters/BatchId"
+        - $ref: "#/components/parameters/ItemId"
+      responses:
+        "200":
+          description: Item details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ItemResponse"
+        "404":
+          $ref: "#/components/responses/Error404"
+  /api/v1/batches/{batchId}/items/{itemId}/cases:
+    post:
+      summary: Open a discrepancy case and register external ticket
+      parameters:
+        - $ref: "#/components/parameters/BatchId"
+        - $ref: "#/components/parameters/ItemId"
+        - $ref: "#/components/parameters/ActorId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCaseRequest"
+      responses:
+        "201":
+          description: Case created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaseResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+        "502":
+          $ref: "#/components/responses/Error502"
+  /api/v1/batches/{batchId}/cases:
+    get:
+      summary: List discrepancy cases for a batch
+      parameters:
+        - $ref: "#/components/parameters/BatchId"
+      responses:
+        "200":
+          description: Batch discrepancy cases
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CaseResponse"
+        "404":
+          $ref: "#/components/responses/Error404"
+  /api/v1/batches/{batchId}/items/{itemId}/resolve:
+    post:
+      summary: Resolve a discrepant reconciliation item
+      parameters:
+        - $ref: "#/components/parameters/BatchId"
+        - $ref: "#/components/parameters/ItemId"
+        - $ref: "#/components/parameters/ActorId"
+        - $ref: "#/components/parameters/ActorRole"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResolveItemRequest"
+      responses:
+        "200":
+          description: Item resolved and batch recalculated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+  /api/v1/batches/{batchId}/approve:
+    post:
+      summary: Approve settlement batch (RBAC, 4-eyes, idempotent)
+      parameters:
+        - $ref: "#/components/parameters/BatchId"
+        - $ref: "#/components/parameters/ActorId"
+        - $ref: "#/components/parameters/ActorRole"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: Batch approved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+  /api/v1/batches/{batchId}/settle:
+    post:
+      summary: Finalize approved batch into immutable SETTLED state
+      parameters:
+        - $ref: "#/components/parameters/BatchId"
+        - $ref: "#/components/parameters/ActorId"
+        - $ref: "#/components/parameters/ActorRole"
+      responses:
+        "200":
+          description: Batch settled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchResponse"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+  /api/v1/batches/{batchId}/exports:
+    post:
+      summary: Trigger asynchronous XLSX reconciliation export
+      parameters:
+        - $ref: "#/components/parameters/BatchId"
+      responses:
+        "202":
+          description: Export job accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExportJobResponse"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+  /api/v1/exports/{exportId}:
+    get:
+      summary: Poll export job status
+      parameters:
+        - $ref: "#/components/parameters/ExportId"
+      responses:
+        "200":
+          description: Export job status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExportJobResponse"
+        "404":
+          $ref: "#/components/responses/Error404"
+  /api/v1/exports/{exportId}/download:
+    get:
+      summary: Download generated XLSX export
+      parameters:
+        - $ref: "#/components/parameters/ExportId"
+      responses:
+        "200":
+          description: XLSX binary stream
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+  /api/v1/batches/{batchId}/summary.csv:
+    get:
+      summary: Download synchronous CSV settlement summary
+      parameters:
+        - $ref: "#/components/parameters/BatchId"
+      responses:
+        "200":
+          description: CSV summary
+          content:
+            text/csv:
+              schema:
+                type: string
+        "404":
+          $ref: "#/components/responses/Error404"
+        "409":
+          $ref: "#/components/responses/Error409"
+components:
+  parameters:
+    MerchantId:
+      name: merchantId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    BatchId:
+      name: batchId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ItemId:
+      name: itemId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ExportId:
+      name: exportId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: pageSize
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 50
+        default: 20
+    ActorId:
+      name: X-Actor-Id
+      in: header
+      required: true
+      schema:
+        type: string
+    ActorRole:
+      name: X-Actor-Role
+      in: header
+      required: true
+      schema:
+        type: string
+        enum: [FINANCE_ANALYST, FINANCE_APPROVER]
+  responses:
+    Error400:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Error403:
+      description: Forbidden or dual-control violation
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Error404:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Error409:
+      description: Conflict or invalid state
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Error502:
+      description: Upstream dependency unavailable
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+  schemas:
+    Currency:
+      type: string
+      enum: [USD, EUR, JPY]
+    EventType:
+      type: string
+      enum: [CAPTURE, REFUND, CHARGEBACK]
+    BatchStatus:
+      type: string
+      enum: [INGESTING, GATE_FAILED, NEEDS_REVIEW, READY_FOR_APPROVAL, APPROVED, SETTLED]
+    PayoutDecision:
+      type: string
+      enum: [PAYOUT_SCHEDULED, CARRIED_FORWARD, DEBIT_REQUIRED]
+      nullable: true
+    MatchStatus:
+      type: string
+      enum: [MATCHED, AMOUNT_MISMATCH, TYPE_MISMATCH, ACQUIRER_ONLY, LEDGER_ONLY, ADJUSTED, WRITTEN_OFF]
+    ResolutionAction:
+      type: string
+      enum: [ADJUST, WRITE_OFF]
+    CaseStatus:
+      type: string
+      enum: [OPEN, CLOSED]
+    ExportStatus:
+      type: string
+      enum: [PENDING, READY, FAILED]
+    HealthResponse:
+      type: object
+      required: [status, database, kafkaConfigured]
+      properties:
+        status:
+          type: string
+        database:
+          type: string
+        kafkaConfigured:
+          type: boolean
+    ErrorResponse:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+    CreateMerchantRequest:
+      type: object
+      required: [code, name, currency, interchangeBps, fixedFeeMinor, rollingReserveBps, payoutThreshold, highValueThreshold]
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+        currency:
+          $ref: "#/components/schemas/Currency"
+        interchangeBps:
+          type: integer
+        fixedFeeMinor:
+          type: integer
+        rollingReserveBps:
+          type: integer
+        payoutThreshold:
+          type: string
+        highValueThreshold:
+          type: string
+    MerchantResponse:
+      type: object
+      required: [id, code, name, currency, interchangeBps, fixedFeeMinor, rollingReserveBps, payoutThreshold, highValueThreshold, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        currency:
+          $ref: "#/components/schemas/Currency"
+        interchangeBps:
+          type: integer
+        fixedFeeMinor:
+          type: integer
+        rollingReserveBps:
+          type: integer
+        payoutThreshold:
+          type: string
+        highValueThreshold:
+          type: string
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
+    MerchantPageResponse:
+      type: object
+      required: [items, page, pageSize, totalElements, totalPages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MerchantResponse"
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        totalElements:
+          type: integer
+        totalPages:
+          type: integer
+    BatchResponse:
+      type: object
+      required: [id, batchKey, merchantId, settlementDate, currency, status, receivedEventCount, grossCaptured, totalRefunds, totalChargebacks, processingFees, rollingReserve, netPayout, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        batchKey:
+          type: string
+        merchantId:
+          type: string
+          format: uuid
+        settlementDate:
+          type: string
+        currency:
+          $ref: "#/components/schemas/Currency"
+        status:
+          $ref: "#/components/schemas/BatchStatus"
+        expectedEventCount:
+          type: integer
+          nullable: true
+        receivedEventCount:
+          type: integer
+        grossCaptured:
+          type: string
+        totalRefunds:
+          type: string
+        totalChargebacks:
+          type: string
+        processingFees:
+          type: string
+        rollingReserve:
+          type: string
+        netPayout:
+          type: string
+        payoutDecision:
+          $ref: "#/components/schemas/PayoutDecision"
+        lastAdjustedBy:
+          type: string
+          nullable: true
+        approvedBy:
+          type: string
+          nullable: true
+        approvedAt:
+          type: string
+          nullable: true
+        settledAt:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
+    BatchPageResponse:
+      type: object
+      required: [items, page, pageSize, totalElements, totalPages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/BatchResponse"
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        totalElements:
+          type: integer
+        totalPages:
+          type: integer
+    ItemResponse:
+      type: object
+      required: [id, batchId, paymentRef, eventType, currency, matchStatus, mismatchDetails, includedInTotals, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        batchId:
+          type: string
+          format: uuid
+        paymentRef:
+          type: string
+        eventType:
+          $ref: "#/components/schemas/EventType"
+        currency:
+          $ref: "#/components/schemas/Currency"
+        matchStatus:
+          $ref: "#/components/schemas/MatchStatus"
+        acquirerAmount:
+          type: string
+          nullable: true
+        ledgerAmount:
+          type: string
+          nullable: true
+        ledgerType:
+          type: string
+          nullable: true
+        ledgerStatus:
+          type: string
+          nullable: true
+        effectiveAmount:
+          type: string
+          nullable: true
+        effectiveType:
+          type: string
+          nullable: true
+        mismatchDetails:
+          type: object
+          additionalProperties: true
+        includedInTotals:
+          type: boolean
+        resolutionAction:
+          type: string
+          nullable: true
+        resolvedBy:
+          type: string
+          nullable: true
+        resolvedAt:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
+    ItemPageResponse:
+      type: object
+      required: [items, page, pageSize, totalElements, totalPages]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ItemResponse"
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        totalElements:
+          type: integer
+        totalPages:
+          type: integer
+    CreateCaseRequest:
+      type: object
+      required: [reasonCode]
+      properties:
+        reasonCode:
+          type: string
+        notes:
+          type: string
+    CaseResponse:
+      type: object
+      required: [id, batchId, itemId, reasonCode, status, externalCaseId, externalCaseUrl, notes, openedBy, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        batchId:
+          type: string
+          format: uuid
+        itemId:
+          type: string
+          format: uuid
+        reasonCode:
+          type: string
+        status:
+          $ref: "#/components/schemas/CaseStatus"
+        externalCaseId:
+          type: string
+        externalCaseUrl:
+          type: string
+        notes:
+          type: string
+        openedBy:
+          type: string
+        closedBy:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+        closedAt:
+          type: string
+          nullable: true
+    ResolveItemRequest:
+      type: object
+      required: [action]
+      properties:
+        action:
+          $ref: "#/components/schemas/ResolutionAction"
+        adjustedAmount:
+          type: string
+          nullable: true
+        notes:
+          type: string
+    ExportJobResponse:
+      type: object
+      required: [id, batchId, status, fileName, contentType, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        batchId:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/ExportStatus"
+        fileName:
+          type: string
+        contentType:
+          type: string
+        errorMessage:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+        completedAt:
+          type: string
+          nullable: true
