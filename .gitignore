@@ -1,0 +1,22 @@
+# Gradle
+.gradle/
+**/build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Environment & secrets
+.env
+.env.local
+*.pem
+*.key
+
+# Test & reporting artifacts
+allure-results/
+allure-report/
+test-logs/
+
+# IDE & OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

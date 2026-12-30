@@ -1,0 +1,158 @@
+config:
+  validation: true
+  warningsAsErrors: true
+
+complexity:
+  active: true
+  CyclomaticComplexMethod:
+    active: true
+    allowedComplexity: 15
+  LongMethod:
+    active: true
+    allowedLines: 60
+  LongParameterList:
+    active: true
+    allowedFunctionParameters: 6
+    allowedConstructorParameters: 8
+    ignoreDataClasses: true
+    ignoreDefaultParameters: true
+  NestedBlockDepth:
+    active: true
+    allowedDepth: 4
+  TooManyFunctions:
+    active: true
+    excludes: ["**/test/**"]
+    allowedFunctionsPerFile: 15
+    allowedFunctionsPerClass: 15
+    allowedFunctionsPerObject: 15
+
+coroutines:
+  active: true
+  GlobalCoroutineUsage:
+    active: true
+  RedundantSuspendModifier:
+    active: true
+  SleepInsteadOfDelay:
+    active: true
+  SuspendFunWithFlowReturnType:
+    active: true
+
+empty-blocks:
+  active: true
+  EmptyCatchBlock:
+    active: true
+  EmptyFunctionBlock:
+    active: true
+    ignoreOverridden: false
+
+exceptions:
+  active: true
+  PrintStackTrace:
+    active: true
+  SwallowedException:
+    active: true
+  TooGenericExceptionCaught:
+    active: true
+    excludes: ["**/test/**"]
+  ThrowingExceptionsWithoutMessageOrCause:
+    active: true
+
+naming:
+  active: true
+  ClassNaming:
+    active: true
+  FunctionNaming:
+    active: true
+    excludes: ["**/test/**"]
+  PackageNaming:
+    active: true
+
+potential-bugs:
+  active: true
+  AvoidReferentialEquality:
+    active: true
+  CastNullableToNonNullableType:
+    active: true
+  CastToNullableType:
+    active: true
+  EqualsWithHashCodeExist:
+    active: true
+  IgnoredReturnValue:
+    active: true
+  LateinitUsage:
+    active: true
+    excludes: ["**/test/**"]
+  UnnecessaryNotNullCheck:
+    active: true
+  UnnecessaryNotNullOperator:
+    active: true
+  UnnecessarySafeCall:
+    active: true
+  UnreachableCatchBlock:
+    active: true
+  UnreachableCode:
+    active: true
+  UnsafeCallOnNullableType:
+    active: true
+  UnsafeCast:
+    active: true
+
+style:
+  active: true
+  ForbiddenComment:
+    active: true
+    comments:
+      - reason: "Track open work via issues instead of leftover TODO comments."
+        value: "TODO:"
+      - reason: "Track fixes via issues instead of leftover FIXME comments."
+        value: "FIXME:"
+  ForbiddenImport:
+    active: true
+    forbiddenImports:
+      - reason: "Use Kotest assertions (io.kotest.matchers.*) instead of AssertJ."
+        value: "org.assertj.*"
+      - reason: "Use Kotest assertions (io.kotest.matchers.*) instead of JUnit Assertions."
+        value: "org.junit.jupiter.api.Assertions.*"
+      - reason: "Use Kotest assertions (io.kotest.matchers.*) instead of kotlin.test."
+        value: "kotlin.test.*"
+  ForbiddenMethodCall:
+    active: true
+    methods:
+      - reason: "Use SLF4J logger instead of stdout println."
+        value: "kotlin.io.println"
+      - reason: "Use SLF4J logger instead of stdout print."
+        value: "kotlin.io.print"
+      - reason: "Avoid Thread.sleep; use coroutines delay() or deterministic polling."
+        value: "java.lang.Thread.sleep"
+  MagicNumber:
+    active: true
+    excludes: ["**/test/**"]
+    ignoreNumbers: ["-1", "0", "1", "2"]
+    ignorePropertyDeclaration: true
+    ignoreConstantDeclaration: true
+    ignoreCompanionObjectPropertyDeclaration: true
+    ignoreEnums: true
+  MaxLineLength:
+    active: true
+    maxLineLength: 120
+    excludeCommentStatements: true
+  ReturnCount:
+    active: true
+    max: 3
+  UnusedImport:
+    active: true
+  UnusedParameter:
+    active: true
+  UnusedPrivateClass:
+    active: true
+  UnusedPrivateFunction:
+    active: true
+  UnusedPrivateProperty:
+    active: true
+  UnusedVariable:
+    active: true
+  VarCouldBeVal:
+    active: true
+  WildcardImport:
+    active: true
+    excludeImports: []

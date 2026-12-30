@@ -1,0 +1,10 @@
+plugins {
+    id("settleflow.kotlin-base")
+    id("settleflow.quality")
+    id("settleflow.test-suite")
+}
+
+dependencies {
+    api(projects.framework.core)
+    api(libs.bundles.database.ro)
+}
