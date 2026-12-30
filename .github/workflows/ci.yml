@@ -1,0 +1,386 @@
+name: SettleFlow CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      includeTags:
+        description: "Optional comma-separated JUnit tags (e.g. smoke,api). Empty runs all E2E suites."
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: settleflow-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Explicit non-secret CI-only values for ephemeral Docker Compose containers
+  POSTGRES_DB: settleflow
+  POSTGRES_APP_USER: settleflow_app
+  POSTGRES_APP_PASSWORD: ci_settleflow_app_password
+  POSTGRES_RO_USER: settleflow_ro
+  POSTGRES_RO_PASSWORD: ci_settleflow_ro_password
+  POSTGRES_HOST: localhost
+  POSTGRES_PORT: "5434"
+  SETTLEFLOW_BASE_URL: http://localhost:8080
+  WIREMOCK_ADMIN_URL: http://localhost:8089
+  KAFKA_BOOTSTRAP_SERVERS: localhost:9092
+  KAFKA_CLIENT_ID: settleflow-qa-ci
+  ALLURE_CLI_VERSION: "2.36.0"
+  PAGES_HISTORY_BASE_URL: https://sufferhuj.github.io/SettleFlow/history
+
+jobs:
+  quality-gate:
+    name: Quality Gate & Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Temurin JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x gradlew
+
+      - name: Run static analysis and offline unit tests
+        run: ./gradlew verifyUnit --no-daemon
+
+      - name: Smoke-check Oracle CLI on sample scenario
+        run: |
+          set -euo pipefail
+          oracle_out="$(./gradlew :framework:oracle:run --args="ai-qa/examples/mixed-batch-usd.json" --quiet --console=plain --no-daemon)"
+          printf '%s\n' "${oracle_out}"
+          python3 - "${oracle_out}" <<'PY'
+          import json
+          import sys
+
+          data = json.loads(sys.argv[1])
+          required = {"items", "totals", "control", "hasUnresolvedItems", "expectedBatchStatus"}
+          missing = sorted(required - set(data.keys()))
+          assert not missing, f"Missing Oracle CLI output keys: {missing}"
+          assert "netPayout" in data["totals"], "Missing totals.netPayout"
+          assert "payoutDecision" in data["control"], "Missing control.payoutDecision"
+          status = data["expectedBatchStatus"]
+          net_payout = data["totals"]["netPayout"]
+          decision = data["control"]["payoutDecision"]
+          print(f"Oracle CLI smoke OK: status={status}, netPayout={net_payout}, decision={decision}")
+          PY
+
+      - name: Upload Detekt SARIF and HTML reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: detekt-reports
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            **/build/reports/detekt/*.sarif
+            **/build/reports/detekt/*.html
+
+  e2e-suite:
+    name: Docker E2E Suite
+    needs: quality-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Temurin JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure scripts are executable
+        run: chmod +x gradlew scripts/sut.sh scripts/scan-allure-secrets.sh scripts/ci-summary.py
+
+      - name: Start SettleFlow Docker stand
+        run: ./scripts/sut.sh up
+
+      - name: Run E2E test suite
+        env:
+          INCLUDE_TAGS: ${{ github.event_name == 'workflow_dispatch' && inputs.includeTags || '' }}
+        run: |
+          set -euo pipefail
+          gradle_args=(cleanAllure :test-suites:test --no-daemon)
+          if [[ -n "${INCLUDE_TAGS}" ]]; then
+            echo "Filtering E2E suite by includeTags=${INCLUDE_TAGS}"
+            gradle_args+=("-PincludeTags=${INCLUDE_TAGS}")
+          fi
+          ./gradlew "${gradle_args[@]}"
+
+      - name: Verify zero leftover PostgreSQL rows and WireMock stubs
+        if: success()
+        run: |
+          set -euo pipefail
+          echo "Checking PostgreSQL domain tables via read-only role (${POSTGRES_RO_USER})..."
+          sql="SELECT table_name || '=' || cnt FROM (
+            SELECT 'merchant' AS table_name, COUNT(*) AS cnt FROM merchant
+            UNION ALL SELECT 'settlement_batch', COUNT(*) FROM settlement_batch
+            UNION ALL SELECT 'acquirer_event', COUNT(*) FROM acquirer_event
+            UNION ALL SELECT 'ledger_posting', COUNT(*) FROM ledger_posting
+            UNION ALL SELECT 'reconciliation_item', COUNT(*) FROM reconciliation_item
+            UNION ALL SELECT 'discrepancy_case', COUNT(*) FROM discrepancy_case
+            UNION ALL SELECT 'idempotency_record', COUNT(*) FROM idempotency_record
+            UNION ALL SELECT 'export_job', COUNT(*) FROM export_job
+            UNION ALL SELECT 'batch_audit_log', COUNT(*) FROM batch_audit_log
+          ) counts ORDER BY table_name;"
+          pg_out="$(
+            docker compose -f docker/docker-compose.yml exec -T \
+              -e PGPASSWORD="${POSTGRES_RO_PASSWORD}" \
+              postgres psql -v ON_ERROR_STOP=1 -U "${POSTGRES_RO_USER}" -d "${POSTGRES_DB}" -Atc "${sql}"
+          )"
+          printf '%s\n' "${pg_out}"
+          non_zero="$(printf '%s\n' "${pg_out}" | grep -vE '=0$' || true)"
+          if [[ -n "${non_zero}" ]]; then
+            echo "Error: leftover PostgreSQL rows detected:" >&2
+            printf '%s\n' "${non_zero}" >&2
+            exit 1
+          fi
+
+          echo "Checking WireMock stubs against baseline..."
+          wm_json="$(curl -fsSL "${WIREMOCK_ADMIN_URL}/__admin/mappings")"
+          python3 - "${wm_json}" <<'PY'
+          import json
+          import sys
+
+          data = json.loads(sys.argv[1])
+          mappings = data.get("mappings", [])
+          assert len(mappings) == 1, f"Expected 1 baseline WireMock mapping, found {len(mappings)}"
+          req = mappings[0].get("request", {})
+          assert req.get("method") == "POST" and req.get("urlPath") == "/external/cases", (
+              f"Unexpected baseline mapping request: {req}"
+          )
+          assert not req.get("bodyPatterns"), f"Unexpected bodyPatterns on baseline mapping: {req}"
+          priority = mappings[0].get("priority")
+          assert priority == 10, f"Unexpected priority on baseline mapping: {priority}"
+          print("WireMock hygiene OK: 0 leftover stubs (only baseline mapping present).")
+          PY
+
+      - name: Capture Docker Compose logs on failure
+        if: failure()
+        run: |
+          mkdir -p build
+          docker compose -f docker/docker-compose.yml logs --no-color > build/docker-compose.log 2>&1 || true
+
+      - name: Upload Docker Compose logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-compose-logs
+          if-no-files-found: ignore
+          retention-days: 7
+          path: build/docker-compose.log
+
+      - name: Tear down SettleFlow Docker stand
+        if: always()
+        run: ./scripts/sut.sh down
+
+      - name: Write JUnit summary to step summary
+        if: always()
+        run: |
+          python3 scripts/ci-summary.py \
+            --results-dir test-suites/build/test-results/test \
+            --output "${GITHUB_STEP_SUMMARY}"
+
+      - name: Scan build/allure-results for secret leaks
+        id: scan-allure-results
+        if: always()
+        run: |
+          set -euo pipefail
+          if [[ ! -d build/allure-results ]]; then
+            echo "No build/allure-results directory present; skipping secret scan."
+            exit 0
+          fi
+          ./scripts/scan-allure-secrets.sh build/allure-results
+
+      - name: Upload allure-results artifact
+        if: always() && steps.scan-allure-results.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: allure-results
+          if-no-files-found: warn
+          retention-days: 14
+          path: build/allure-results
+
+  build-allure-report:
+    name: Build Allure HTML Report
+    needs: e2e-suite
+    if: always() && needs.e2e-suite.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Temurin JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Download allure-results artifact
+        id: download-results
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: allure-results
+          path: allure-results
+
+      - name: Verify allure-results are available
+        run: |
+          set -euo pipefail
+          if [[ ! -d allure-results ]] || [[ -z "$(ls -A allure-results)" ]]; then
+            echo "::error::No allure-results artifact available to generate the Allure report."
+            exit 1
+          fi
+
+      - name: Fetch previous Allure history from GitHub Pages
+        run: |
+          set -euo pipefail
+          mkdir -p allure-results/history
+          history_files=(
+            history.json
+            categories-trend.json
+            duration-trend.json
+            history-trend.json
+            retry-trend.json
+          )
+          fetched=0
+          for fname in "${history_files[@]}"; do
+            target="allure-results/history/${fname}"
+            if curl -fsSL --retry 2 --max-time 15 "${PAGES_HISTORY_BASE_URL}/${fname}" -o "${target}.tmp"; then
+              if python3 -c 'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))' "${target}.tmp" 2>/dev/null; then
+                mv "${target}.tmp" "${target}"
+                fetched=$((fetched + 1))
+              else
+                rm -f "${target}.tmp"
+                echo "Skipping invalid JSON from ${fname}"
+              fi
+            else
+              rm -f "${target}.tmp"
+              echo "History file not available yet: ${fname}"
+            fi
+          done
+          echo "Fetched ${fetched}/${#history_files[@]} previous Allure history files."
+
+      - name: Write Allure environment.properties and executor.json
+        env:
+          CI_REPOSITORY: ${{ github.repository }}
+          CI_REF_NAME: ${{ github.ref_name }}
+          CI_SHA: ${{ github.sha }}
+          CI_RUN_ID: ${{ github.run_id }}
+          CI_RUN_NUMBER: ${{ github.run_number }}
+          CI_SERVER_URL: ${{ github.server_url }}
+          CI_WORKFLOW: ${{ github.workflow }}
+          CI_EVENT_NAME: ${{ github.event_name }}
+          CI_INCLUDE_TAGS: ${{ github.event_name == 'workflow_dispatch' && inputs.includeTags || 'all' }}
+        run: |
+          set -euo pipefail
+          cat > allure-results/environment.properties <<EOF
+          Repository=${CI_REPOSITORY}
+          Branch=${CI_REF_NAME}
+          Commit=${CI_SHA}
+          Event=${CI_EVENT_NAME}
+          SuiteTags=${CI_INCLUDE_TAGS}
+          JDK=Temurin 21
+          SUT=SettleFlow Docker Compose (PG 16, Kafka 4.1.0, WireMock 3.13.2)
+          BaseURL=${SETTLEFLOW_BASE_URL}
+          WireMockURL=${WIREMOCK_ADMIN_URL}
+          EOF
+          python3 - <<'PY'
+          import json
+          import os
+
+          server = os.environ["CI_SERVER_URL"]
+          repo = os.environ["CI_REPOSITORY"]
+          run_id = os.environ["CI_RUN_ID"]
+          run_number = os.environ["CI_RUN_NUMBER"]
+          workflow = os.environ["CI_WORKFLOW"]
+          executor = {
+              "name": "GitHub Actions",
+              "type": "github",
+              "url": f"{server}/{repo}",
+              "buildOrder": int(run_number),
+              "buildName": f"{workflow} #{run_number}",
+              "buildUrl": f"{server}/{repo}/actions/runs/{run_id}",
+              "reportUrl": "https://sufferhuj.github.io/SettleFlow/",
+          }
+          with open("allure-results/executor.json", "w", encoding="utf-8") as fh:
+              json.dump(executor, fh, indent=2)
+              fh.write("\n")
+          PY
+
+      - name: Install Allure CLI
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 \
+            "https://github.com/allure-framework/allure2/releases/download/${ALLURE_CLI_VERSION}/allure-${ALLURE_CLI_VERSION}.tgz" \
+            -o /tmp/allure.tgz
+          sudo mkdir -p /opt/allure
+          sudo tar -xzf /tmp/allure.tgz -C /opt/allure --strip-components=1
+          rm -f /tmp/allure.tgz
+          echo "/opt/allure/bin" >> "${GITHUB_PATH}"
+          /opt/allure/bin/allure --version
+
+      - name: Generate Allure HTML report
+        run: |
+          set -euo pipefail
+          allure generate allure-results --clean -o allure-report
+          test -s allure-report/index.html
+
+      - name: Re-scan generated allure-report for secret leaks
+        run: |
+          chmod +x scripts/scan-allure-secrets.sh
+          ./scripts/scan-allure-secrets.sh allure-report --report-mode
+
+      - name: Upload allure-report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: allure-report
+          retention-days: 14
+          path: allure-report
+
+      - name: Upload GitHub Pages artifact
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: allure-report
+
+  deploy-allure-pages:
+    name: Deploy Allure Report to GitHub Pages
+    needs: build-allure-report
+    if: always() && needs.build-allure-report.result == 'success' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch')
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
