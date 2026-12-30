@@ -5,7 +5,7 @@
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.5.0-7F52FF?logo=kotlin&logoColor=white)
 ![Java](https://img.shields.io/badge/Java-21%20LTS-ED8B00?logo=openjdk&logoColor=white)
 ![Gradle](https://img.shields.io/badge/Gradle-8.14.9-02303A?logo=gradle&logoColor=white)
-![Tests](https://img.shields.io/badge/Tests-178%20passed%20(126%20unit%20%2B%2052%20E2E)-2EA44F)
+![Tests](https://img.shields.io/badge/Tests-178%20passed%20%28126%20unit%20%2B%2052%20E2E%29-2EA44F)
 
 **English** | [Русский](README.ru.md) · [Architecture](docs/ARCHITECTURE.md) · [Progress Log](docs/PROGRESS.md) · [AI-QA Plugin](ai-qa/README.md) · [Live Allure Report](https://sufferhuj.github.io/SettleFlow/)
 
@@ -30,7 +30,7 @@ A **100% clean-room, multi-module Kotlin QA automation framework** for an event-
 
 ## Verified Test Matrix (178 / 178 Passing)
 
-Last verified full run on `main` (`81a8d2d`): **178 tests across 29 suites** — `0` failures, `0` errors, `0` skipped, **0 leftover rows** across all 9 PostgreSQL tables, **0 leftover WireMock stubs** (only the baseline `default-create-case.json` mapping remains), and **0 secret leaks** in `build/allure-results/`.
+Last verified full run on `main` (`b1d2d36`, live CI run [`52787762876`](https://github.com/SufferHuj/SettleFlow/actions/runs/52787762876)): **178 tests across 29 suites** — `0` failures, `0` errors, `0` skipped, **0 leftover rows** across all 9 PostgreSQL tables, **0 leftover WireMock stubs** (only the baseline `default-create-case.json` mapping remains), and **0 secret leaks** in `build/allure-results/`.
 
 | Group | Module / Layer | Suites | Tests | Key Coverage |
 |---|---|---:|---:|---|
@@ -63,7 +63,7 @@ Last verified full run on `main` (`81a8d2d`): **178 tests across 29 suites** —
 | Contracts & Docs | OpenAPI `3.0.3`, Atlassian `swagger-request-validator-core` `2.46.1`, Apache POI `5.5.1` |
 | Database | PostgreSQL `16` (`postgres:16-alpine`), Flyway `13.15.0`, jOOQ `3.21.10` (`DDLDatabase`), HikariCP `7.1.0`, pgjdbc `42.7.15` |
 | Messaging & Mocks | Apache Kafka `4.1.0` KRaft (Docker) / `kafka-clients` `4.4.0`, WireMock `3.13.2` (Docker) / `wiremock-standalone` `3.13.3` |
-| Testing & Reporting | JUnit `5.14.5`, Kotest `6.3.0`, Allure `2.35.6` (`allure-jupiter`), Awaitility `4.4.1`, Datafaker `2.7.0`, Logback `1.6.10` |
+| Testing & Reporting | JUnit `5.14.5`, Kotest `6.3.0`, Allure `2.35.6` (`allure-jupiter`) / CLI `2.36.0` (CI), Awaitility `4.4.1`, Datafaker `2.7.0`, Logback `1.6.10` |
 
 See [`gradle/libs.versions.toml`](gradle/libs.versions.toml) and [`docker/docker-compose.yml`](docker/docker-compose.yml) for the complete version definitions.
 
@@ -87,7 +87,7 @@ qa-kotlin-settleflow/
 │   ├── database/                   # jOOQ DDLDatabase codegen (9 tables / 32 files), ReadOnlyDatabase, ReadOnlySqlGuard, queries
 │   ├── messaging/                  # SettleFlowKafkaProducer + deterministic AsyncAwait helpers
 │   └── testdata/                   # FixtureScope (NonCancellable cleanup) + SettlementDataFactory (Datafaker)
-├── scripts/                        # sut.sh / sut.ps1 stand helpers
+├── scripts/                        # sut.sh, sut.ps1, ci-summary.py, scan-allure-secrets.sh
 ├── sut/                            # Isolated Ktor 3 + PostgreSQL + Kafka service (V1__init_schema.sql, openapi.yaml)
 └── test-suites/                    # 6 E2E layers (smoke, api, kafka, settlement, faults, concurrency) + Allure metadata + Kotest assertions
 ```
@@ -103,7 +103,7 @@ qa-kotlin-settleflow/
 
 ### Default Stand Ports
 
-PostgreSQL binds to host port **`5434`** by default (to avoid colliding with a local `:5432` server). Override any default by copying [`.env.example`](.env.example) to `.env` (never commit `.env`).
+PostgreSQL binds to host port **`5434`** by default (to avoid colliding with a local `:5432` server). Copy [`.env.example`](.env.example) to `.env` (never commit `.env`) to override `POSTGRES_PORT` for Docker Compose as well as QA client endpoints, credentials, and timeouts (`8080`, `8089`, and `9092` host bindings are fixed in [`docker-compose.yml`](docker/docker-compose.yml)).
 
 | Service | Host Port | Purpose |
 |---|---:|---|
@@ -128,10 +128,11 @@ Windows PowerShell:
 
 ### 2. Run the Standalone Financial Oracle CLI (No Docker)
 
-Linux / macOS:
+Linux / macOS (file or piped `stdin`):
 
 ```bash
 ./gradlew :framework:oracle:run --quiet --args="ai-qa/examples/mixed-batch-usd.json"
+cat ai-qa/examples/jpy-rounding.json | ./gradlew :framework:oracle:run --quiet --args="-"
 ```
 
 Windows PowerShell (file or piped `stdin`):
@@ -159,11 +160,11 @@ Windows PowerShell:
 .\scripts\sut.ps1 up
 .\gradlew.bat cleanAllure :test-suites:test --no-daemon
 # Optional tag filter:
-.\gradlew.bat :test-suites:test -PincludeTags=smoke,api --no-daemon
+.\gradlew.bat :test-suites:test "-PincludeTags=smoke,api" --no-daemon
 .\scripts\sut.ps1 down
 ```
 
-> **Windows PowerShell tip:** Use `;` instead of `&&` on PowerShell 5.1, and prefer `.\gradlew.bat` with `--args="..."` quoted so Gradle forwards relative paths cleanly under `STABLE_CONFIGURATION_CACHE`. If `sut.ps1` is blocked by execution policy, invoke it with `powershell -ExecutionPolicy Bypass -File .\scripts\sut.ps1 up`.
+> **Windows PowerShell tip:** Use `;` instead of `&&` on PowerShell 5.1, and quote both `--args="..."` and comma-separated Gradle properties such as `"-PincludeTags=smoke,api"` (otherwise PowerShell parses `,` as an array operator) so Gradle forwards them cleanly under `STABLE_CONFIGURATION_CACHE`. If `sut.ps1` is blocked by execution policy, invoke it with `powershell -ExecutionPolicy Bypass -File .\scripts\sut.ps1 up`.
 
 ---
 
@@ -173,7 +174,7 @@ Windows PowerShell:
 
 1. **`quality-gate`** — runs `./gradlew verifyUnit --no-daemon` (Detekt, ktlint, `-Werror`, 126 unit tests) and smoke-checks `OracleCli` on `ai-qa/examples/mixed-batch-usd.json` (no Docker needed).
 2. **`e2e-suite`** — boots the Docker Compose stand (`./scripts/sut.sh up`), executes `:test-suites:test` (with optional `workflow_dispatch` `includeTags`), verifies clean DB/WireMock state, scans `build/allure-results/` for secret leaks, and publishes a JUnit step summary.
-3. **`build-allure-report`** — downloads `allure-results`, pulls prior `history/` from GitHub Pages when available, builds the HTML report with environment/executor metadata, and re-scans `allure-report/` for secret leaks.
+3. **`build-allure-report`** — downloads `allure-results`, pulls prior `history/` from GitHub Pages when available, builds the HTML report with Allure CLI `2.36.0` and environment/executor metadata, and re-scans `allure-report/` for secret leaks.
 4. **`deploy-allure-pages`** — deploys the report with trend history to [GitHub Pages](https://sufferhuj.github.io/SettleFlow/) on `push` to `main` or `workflow_dispatch`.
 
 ---

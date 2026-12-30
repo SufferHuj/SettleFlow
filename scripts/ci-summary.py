@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import math
 from pathlib import Path
+import re
 import sys
 import xml.etree.ElementTree as ET
 
@@ -19,7 +21,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--output",
-        type=Path,
+        type=str,
         default=None,
         help="Optional file path to append the Markdown summary (e.g. $GITHUB_STEP_SUMMARY)",
     )
@@ -31,15 +33,77 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _collapse_ws(value: object) -> str:
+    return (
+        str(value)
+        .replace("\r\n", " ")
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("\t", " ")
+    )
+
+
+def _md_code(value: object, *, in_table: bool = False) -> str:
+    text = _collapse_ws(value)
+    if in_table:
+        text = text.replace("|", "\\|")
+    longest = max((len(m.group(0)) for m in re.finditer(r"`+", text)), default=0)
+    fence = "`" * (longest + 1)
+    if not text:
+        return f"{fence} {fence}"
+    if text.startswith(("`", " ")) or text.endswith(("`", " ")):
+        return f"{fence} {text} {fence}"
+    return f"{fence}{text}{fence}"
+
+
+def _parse_int(raw: str | None) -> int:
+    if raw is None:
+        return 0
+    cleaned = raw.strip().replace(",", "").replace(" ", "").replace("\u00a0", "")
+    if not cleaned:
+        return 0
+    try:
+        return int(cleaned)
+    except ValueError:
+        try:
+            value = float(cleaned)
+            return int(value) if math.isfinite(value) else 0
+        except ValueError:
+            return 0
+
+
+def _parse_float(raw: str | None) -> float:
+    if raw is None:
+        return 0.0
+    cleaned = raw.strip().replace(" ", "").replace("\u00a0", "")
+    if not cleaned:
+        return 0.0
+    if "," in cleaned and "." in cleaned:
+        if cleaned.rfind(",") > cleaned.rfind("."):
+            cleaned = cleaned.replace(".", "").replace(",", ".")
+        else:
+            cleaned = cleaned.replace(",", "")
+    elif "," in cleaned:
+        if cleaned.count(",") == 1:
+            cleaned = cleaned.replace(",", ".")
+        else:
+            cleaned = cleaned.replace(",", "")
+    try:
+        value = float(cleaned)
+        return value if math.isfinite(value) else 0.0
+    except ValueError:
+        return 0.0
+
+
 def build_summary(results_dir: Path, title: str) -> str:
-    lines: list[str] = [f"### {title}", ""]
+    lines: list[str] = [f"### {_collapse_ws(title)}", ""]
     if not results_dir.is_dir():
-        lines.append(f"> No JUnit XML results directory found at `{results_dir}`.")
+        lines.append(f"> No JUnit XML results directory found at {_md_code(results_dir)}.")
         return "\n".join(lines) + "\n"
 
     xml_files = sorted(results_dir.glob("TEST-*.xml"))
     if not xml_files:
-        lines.append(f"> No `TEST-*.xml` files found in `{results_dir}`.")
+        lines.append(f"> No `TEST-*.xml` files found in {_md_code(results_dir)}.")
         return "\n".join(lines) + "\n"
 
     total_tests = 0
@@ -54,20 +118,24 @@ def build_summary(results_dir: Path, title: str) -> str:
         try:
             root = ET.parse(xml_file).getroot()
         except ET.ParseError as exc:
-            rows.append(f"| `{xml_file.name}` | - | - | - | - | - | parse error |")
-            failed_cases.append(f"`{xml_file.name}` (XML ParseError: {exc})")
+            rows.append(
+                f"| {_md_code(xml_file.name, in_table=True)} | - | - | - | - | - | parse error |"
+            )
+            failed_cases.append(
+                f"{_md_code(xml_file.name)} ({_md_code(f'XML ParseError: {exc}')})"
+            )
             total_errors += 1
             continue
 
         suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
         for suite in suites:
-            name = suite.attrib.get("name", xml_file.stem)
-            short_name = name.rsplit(".", 1)[-1]
-            tests = int(suite.attrib.get("tests", "0"))
-            failures = int(suite.attrib.get("failures", "0"))
-            errors = int(suite.attrib.get("errors", "0"))
-            skipped = int(suite.attrib.get("skipped", "0"))
-            duration = float(suite.attrib.get("time", "0.0"))
+            name = (suite.attrib.get("name") or "").strip() or xml_file.stem
+            short_name = name.rsplit(".", 1)[-1] or xml_file.stem
+            tests = _parse_int(suite.attrib.get("tests"))
+            failures = _parse_int(suite.attrib.get("failures"))
+            errors = _parse_int(suite.attrib.get("errors"))
+            skipped = _parse_int(suite.attrib.get("skipped"))
+            duration = _parse_float(suite.attrib.get("time"))
             passed = max(0, tests - failures - errors - skipped)
 
             total_tests += tests
@@ -77,20 +145,21 @@ def build_summary(results_dir: Path, title: str) -> str:
             total_time += duration
 
             rows.append(
-                f"| `{short_name}` | {tests} | {passed} | {failures} | {errors} | {skipped} | {duration:.2f} |"
+                f"| {_md_code(short_name, in_table=True)} | {tests} | {passed} | "
+                f"{failures} | {errors} | {skipped} | {duration:.2f} |"
             )
 
             for testcase in suite.findall("testcase"):
-                tc_class = testcase.attrib.get("classname", name).rsplit(".", 1)[-1]
-                tc_name = testcase.attrib.get("name", "unknown")
-                failure = testcase.find("failure")
-                error = testcase.find("error")
-                if failure is not None:
-                    kind = failure.attrib.get("type", "Failure")
-                    failed_cases.append(f"`{tc_class}#{tc_name}` (`{kind}`)")
-                elif error is not None:
-                    kind = error.attrib.get("type", "Error")
-                    failed_cases.append(f"`{tc_class}#{tc_name}` (`{kind}`)")
+                tc_class_raw = (testcase.attrib.get("classname") or "").strip() or name
+                tc_class = tc_class_raw.rsplit(".", 1)[-1] or short_name
+                tc_name = (testcase.attrib.get("name") or "").strip() or "unknown"
+                case_label = _md_code(f"{tc_class}#{tc_name}")
+                for failure in testcase.findall("failure"):
+                    kind = (failure.attrib.get("type") or "").strip() or "Failure"
+                    failed_cases.append(f"{case_label} ({_md_code(kind)})")
+                for error in testcase.findall("error"):
+                    kind = (error.attrib.get("type") or "").strip() or "Error"
+                    failed_cases.append(f"{case_label} ({_md_code(kind)})")
 
     total_passed = max(0, total_tests - total_failed - total_errors - total_skipped)
     status = "PASSED" if (total_failed == 0 and total_errors == 0 and total_tests > 0) else "FAILED"
@@ -121,9 +190,11 @@ def main() -> int:
     args = parse_args()
     markdown = build_summary(args.results_dir, args.title)
     sys.stdout.write(markdown)
-    if args.output is not None:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        with args.output.open("a", encoding="utf-8", newline="\n") as fh:
+    output_arg = args.output.strip() if args.output is not None else ""
+    if output_arg:
+        output_path = Path(output_arg)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with output_path.open("a", encoding="utf-8", newline="\n") as fh:
             fh.write(markdown)
             if not markdown.endswith("\n"):
                 fh.write("\n")

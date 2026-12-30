@@ -177,7 +177,7 @@ flowchart LR
 
 ## 5. Triple Read-Only PostgreSQL Guardrail
 
-Implemented across [`01-init-readonly-role.sh`](../docker/postgres-init/01-init-readonly-role.sh), [`ReadOnlyDatabase.kt`](../framework/database/src/main/kotlin/io/github/sufferhuj/settleflow/database/ReadOnlyDatabase.kt), [`ReadOnlySqlGuard.kt`](../framework/database/src/main/kotlin/io/github/sufferhuj/settleflow/database/ReadOnlySqlGuard.kt), and `PostgresSqlLexer.kt`:
+Implemented across [`01-init-readonly-role.sh`](../docker/postgres-init/01-init-readonly-role.sh), [`ReadOnlyDatabase.kt`](../framework/database/src/main/kotlin/io/github/sufferhuj/settleflow/database/ReadOnlyDatabase.kt), [`ReadOnlySqlGuard.kt`](../framework/database/src/main/kotlin/io/github/sufferhuj/settleflow/database/ReadOnlySqlGuard.kt), and [`PostgresSqlLexer.kt`](../framework/database/src/main/kotlin/io/github/sufferhuj/settleflow/database/PostgresSqlLexer.kt):
 
 ```mermaid
 flowchart TB

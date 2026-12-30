@@ -5,7 +5,7 @@
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.5.0-7F52FF?logo=kotlin&logoColor=white)
 ![Java](https://img.shields.io/badge/Java-21%20LTS-ED8B00?logo=openjdk&logoColor=white)
 ![Gradle](https://img.shields.io/badge/Gradle-8.14.9-02303A?logo=gradle&logoColor=white)
-![Tests](https://img.shields.io/badge/Tests-178%20passed%20(126%20unit%20%2B%2052%20E2E)-2EA44F)
+![Tests](https://img.shields.io/badge/Tests-178%20passed%20%28126%20unit%20%2B%2052%20E2E%29-2EA44F)
 
 [English](README.md) | **Русский** · [Архитектура](docs/ARCHITECTURE.md) · [Журнал разработки](docs/PROGRESS.md) · [AI-QA плагин](ai-qa/README.md) · [Allure Report](https://sufferhuj.github.io/SettleFlow/)
 
@@ -19,8 +19,8 @@
 - **Двухуровневый детерминированный финансовый оракул**
   - **Уровень 1 (`framework:oracle`)**: pure-Kotlin оракул на `BigDecimal` из 4 суборакулов (`MatchingOracle`, `FeeAndReserveOracle`, `PayoutAndControlOracle`, `DiscrepancyRecalculationOracle`), фасада `SettleFlowOracle` и JSON-утилиты `OracleCli` (ноль вызовов LLM в тестах и CI).
   - **Уровень 2 (`ai-qa/`)**: clean-room база знаний ([`ai-qa/kb/`](ai-qa/kb/)), скилл для AI-агентов ([`SKILL.md`](ai-qa/skills/settleflow-oracle/SKILL.md)) и 4 JSON-сценария ([`ai-qa/examples/`](ai-qa/examples/)), которые считают суммы через `OracleCli`, исключая галлюцинации.
-- **Тройная read-only защита PostgreSQL** — роль `settleflow_ro` (`default_transaction_read_only = on`, права только на `SELECT`) + HikariCP/pgjdbc `readOnly` и `withRollbackGuard` + `ReadOnlySqlGuard` на базе лексера `PostgresSqlLexer`, блокирующий мутирующие ключевые слова, составные запросы, `SELECT INTO`, блокировки и побочные функции.
-- **Coroutine-safe Allure и редактирование секретов** — `CoroutineStepElement` (`ThreadContextElement`) переносит стек `AllureLifecycle.threadContext` через приостановки Ktor CIO, переключения диспетчеров и дочерние `async`-корутины; `SecretRedactor` рекурсивно маскирует секреты в заголовках, URL, параметрах и JSON-телах, сохраняя точность чисел.
+- **Тройная read-only защита PostgreSQL** — роль `settleflow_ro` (`default_transaction_read_only = on`, права только на `SELECT`) + HikariCP/pgjdbc `readOnly` и `withRollbackGuard` + `ReadOnlySqlGuard` на базе лексера `PostgresSqlLexer`, блокирующий мутирующие ключевые слова, мультизапросы (stacked queries), `SELECT INTO`, блокировки и админ-/sequence-функции с побочными эффектами.
+- **Coroutine-safe Allure и маскирование секретов** — `CoroutineStepElement` (`ThreadContextElement`) переносит стек `AllureLifecycle.threadContext` через приостановки Ktor CIO, переключения диспетчеров и дочерние `async`-корутины; `SecretRedactor` рекурсивно маскирует секреты в заголовках, URL, параметрах и JSON-телах, сохраняя точность чисел.
 - **Защищённый HTTP-транспорт** — один общий Ktor CIO `HttpClient` на хост (`SettleFlowApiBase`), потоковое ограничение `maxResponseBytes` (`16 MiB` по умолчанию) через `executePrepared`, ретраи строго для идемпотентных `GET`/`HEAD`/`OPTIONS` на `502`/`503`/`504` и живая проверка контракта OpenAPI `3.0.3` через `OpenApiContractValidator`.
 - **Офлайн- и переносимая кодогенерация jOOQ** — 32 иммутабельных Kotlin-файла для 9 таблиц генерируются напрямую из [`V1__init_schema.sql`](sut/src/main/resources/db/migration/V1__init_schema.sql) через `DDLDatabase` с `PathSensitivity.RELATIVE` (для `verifyUnit` живая БД не нужна).
 - **Детерминированные сбои и гонки** — точечные `matchesJsonPath`-заглушки WireMock (`502`/`503`/timeout) с доказательством ACID-отката в PostgreSQL и восстановления; барьерные гонки на `CompletableDeferred` (10× `POST /cases`, шквал из 10 дублей Kafka со sentinel watermark, 8× конкурентных `POST /approve` с разными и одинаковыми `Idempotency-Key`).
@@ -30,7 +30,7 @@
 
 ## Верифицированная матрица тестов (178 / 178 зелёные)
 
-Последний подтверждённый полный прогон на `main` (`81a8d2d`): **178 тестов в 29 сьютах** — `0` падений, `0` ошибок, `0` пропущенных, **0 оставшихся строк** во всех 9 таблицах PostgreSQL, **0 лишних WireMock-заглушек** (только базовая `default-create-case.json`) и **0 утечек секретов** в `build/allure-results/`.
+Последний подтверждённый полный прогон на `main` (`b1d2d36`, CI-запуск [`52787762876`](https://github.com/SufferHuj/SettleFlow/actions/runs/52787762876)): **178 тестов в 29 сьютах** — `0` падений, `0` ошибок, `0` пропущенных, **0 оставшихся строк** во всех 9 таблицах PostgreSQL, **0 лишних WireMock-заглушек** (только базовая `default-create-case.json`) и **0 утечек секретов** в `build/allure-results/`.
 
 | Группа | Модуль / Слой | Сьюты | Тесты | Ключевое покрытие |
 |---|---|---:|---:|---|
@@ -60,10 +60,10 @@
 | Язык и JVM | Kotlin `2.5.0` (K2, `-Werror`), JVM `21 LTS` (автозагрузка через Foojay `1.0.0`) |
 | Сборка и качество | Gradle `8.14.9`, convention plugins в `build-logic`, Detekt `2.0.0-alpha.8`, `ktlint-gradle` `14.2.0` |
 | Корутины и HTTP | `kotlinx-coroutines` `1.11.0`, Ktor `3.6.3` (CIO-клиент / Netty SUT), Jackson `2.23.1` |
-| Контракты и отчёты | OpenAPI `3.0.3`, Atlassian `swagger-request-validator-core` `2.46.1`, Apache POI `5.5.1` |
+| Контракты и документы | OpenAPI `3.0.3`, Atlassian `swagger-request-validator-core` `2.46.1`, Apache POI `5.5.1` |
 | База данных | PostgreSQL `16` (`postgres:16-alpine`), Flyway `13.15.0`, jOOQ `3.21.10` (`DDLDatabase`), HikariCP `7.1.0`, pgjdbc `42.7.15` |
 | Сообщения и моки | Apache Kafka `4.1.0` KRaft (Docker) / `kafka-clients` `4.4.0`, WireMock `3.13.2` (Docker) / `wiremock-standalone` `3.13.3` |
-| Тестирование | JUnit `5.14.5`, Kotest `6.3.0`, Allure `2.35.6` (`allure-jupiter`), Awaitility `4.4.1`, Datafaker `2.7.0`, Logback `1.6.10` |
+| Тестирование и отчёты | JUnit `5.14.5`, Kotest `6.3.0`, Allure `2.35.6` (`allure-jupiter`) / CLI `2.36.0` (CI), Awaitility `4.4.1`, Datafaker `2.7.0`, Logback `1.6.10` |
 
 Полный список зависимостей и образов — в [`gradle/libs.versions.toml`](gradle/libs.versions.toml) и [`docker/docker-compose.yml`](docker/docker-compose.yml).
 
@@ -87,7 +87,7 @@ qa-kotlin-settleflow/
 │   ├── database/                   # Кодогенерация jOOQ DDLDatabase (9 таблиц / 32 файла), ReadOnlyDatabase, ReadOnlySqlGuard, запросы
 │   ├── messaging/                  # SettleFlowKafkaProducer + детерминированные утилиты AsyncAwait
 │   └── testdata/                   # FixtureScope (очистка в NonCancellable) + SettlementDataFactory (Datafaker)
-├── scripts/                        # Скрипты управления стендом sut.sh / sut.ps1
+├── scripts/                        # sut.sh, sut.ps1, ci-summary.py, scan-allure-secrets.sh (управление стендом и CI)
 ├── sut/                            # Изолированный сервис Ktor 3 + PostgreSQL + Kafka (V1__init_schema.sql, openapi.yaml)
 └── test-suites/                    # 6 E2E-слоёв (smoke, api, kafka, settlement, faults, concurrency) + Allure-разметка и Kotest-ассершены
 ```
@@ -103,7 +103,7 @@ qa-kotlin-settleflow/
 
 ### Порты стенда по умолчанию
 
-PostgreSQL по умолчанию слушает порт **`5434`** на хосте, чтобы не конфликтовать с локальным `:5432`. Любой параметр можно переопределить, скопировав [`.env.example`](.env.example) в `.env` (не коммитьте `.env`).
+PostgreSQL по умолчанию слушает порт **`5434`** на хосте, чтобы не конфликтовать с локальным `:5432`. Скопируйте [`.env.example`](.env.example) в `.env` (не коммитьте `.env`), чтобы переопределить `POSTGRES_PORT` для Docker Compose, а также эндпоинты QA-клиентов, учётные данные и таймауты (хост-порты `8080`, `8089` и `9092` зафиксированы в [`docker-compose.yml`](docker/docker-compose.yml)).
 
 | Сервис | Порт на хосте | Назначение |
 |---|---:|---|
@@ -128,10 +128,11 @@ Windows PowerShell:
 
 ### 2. Запуск финансового Oracle CLI (без Docker)
 
-Linux / macOS:
+Linux / macOS (файл или `stdin`):
 
 ```bash
 ./gradlew :framework:oracle:run --quiet --args="ai-qa/examples/mixed-batch-usd.json"
+cat ai-qa/examples/jpy-rounding.json | ./gradlew :framework:oracle:run --quiet --args="-"
 ```
 
 Windows PowerShell (файл или `stdin`):
@@ -159,11 +160,11 @@ Windows PowerShell:
 .\scripts\sut.ps1 up
 .\gradlew.bat cleanAllure :test-suites:test --no-daemon
 # Опциональная фильтрация по тегам:
-.\gradlew.bat :test-suites:test -PincludeTags=smoke,api --no-daemon
+.\gradlew.bat :test-suites:test "-PincludeTags=smoke,api" --no-daemon
 .\scripts\sut.ps1 down
 ```
 
-> **Подсказка для Windows PowerShell:** В PowerShell 5.1 используйте `;` вместо `&&` и берите `--args="..."` в кавычки при вызове `.\gradlew.bat`, чтобы относительные пути корректно проходили при включённом `STABLE_CONFIGURATION_CACHE`. Если политика выполнения блокирует скрипт, запускайте `powershell -ExecutionPolicy Bypass -File .\scripts\sut.ps1 up`.
+> **Подсказка для Windows PowerShell:** В PowerShell 5.1 используйте `;` вместо `&&` и берите в кавычки как `--args="..."`, так и свойства со списком через запятую вроде `"-PincludeTags=smoke,api"` (иначе PowerShell разбирает `,` как оператор массива), чтобы аргументы корректно передавались в `.\gradlew.bat` при включённом `STABLE_CONFIGURATION_CACHE`. Если политика выполнения блокирует скрипт, запускайте `powershell -ExecutionPolicy Bypass -File .\scripts\sut.ps1 up`.
 
 ---
 
@@ -173,7 +174,7 @@ Windows PowerShell:
 
 1. **`quality-gate`** — `./gradlew verifyUnit --no-daemon` (Detekt, ktlint, `-Werror`, 126 unit-тестов) и smoke-проверка `OracleCli` на `ai-qa/examples/mixed-batch-usd.json` (без Docker).
 2. **`e2e-suite`** — поднятие стенда (`./scripts/sut.sh up`), запуск `:test-suites:test` (поддерживается `includeTags` при `workflow_dispatch`), проверка чистоты БД и WireMock, сканирование `build/allure-results/` на утечки секретов и JUnit-сводка в step summary.
-3. **`build-allure-report`** — скачивание `allure-results`, загрузка прошлой `history/` с GitHub Pages (при наличии), сборка HTML-отчёта с метаданными окружения и повторный скан `allure-report/` на секреты.
+3. **`build-allure-report`** — скачивание `allure-results`, загрузка прошлой `history/` с GitHub Pages (при наличии), сборка HTML-отчёта через Allure CLI `2.36.0` с метаданными окружения и executor и повторный скан `allure-report/` на секреты.
 4. **`deploy-allure-pages`** — публикация отчёта с историей трендов на [GitHub Pages](https://sufferhuj.github.io/SettleFlow/) при `push` в `main` или ручном `workflow_dispatch`.
 
 ---

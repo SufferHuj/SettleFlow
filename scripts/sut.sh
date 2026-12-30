@@ -12,17 +12,17 @@ fi
 
 case "${ACTION}" in
   up)
-    docker compose "${ENV_ARGS[@]}" -f "${COMPOSE_FILE}" up -d --build --wait
+    docker compose ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} -f "${COMPOSE_FILE}" up -d --build --wait --remove-orphans
     ;;
   status)
-    docker compose "${ENV_ARGS[@]}" -f "${COMPOSE_FILE}" ps
+    docker compose ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} -f "${COMPOSE_FILE}" ps
     ;;
   reset)
-    docker compose "${ENV_ARGS[@]}" -f "${COMPOSE_FILE}" down -v
-    docker compose "${ENV_ARGS[@]}" -f "${COMPOSE_FILE}" up -d --build --wait
+    docker compose ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} -f "${COMPOSE_FILE}" down -v --remove-orphans
+    docker compose ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} -f "${COMPOSE_FILE}" up -d --build --wait --remove-orphans
     ;;
   down)
-    docker compose "${ENV_ARGS[@]}" -f "${COMPOSE_FILE}" down -v
+    docker compose ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} -f "${COMPOSE_FILE}" down -v --remove-orphans
     ;;
   *)
     echo "Usage: $0 {up|status|reset|down}" >&2

@@ -11,18 +11,27 @@ if (Test-Path $EnvFile) {
     $EnvArgs = @("--env-file", $EnvFile)
 }
 
+function Invoke-Compose {
+    param([string[]]$ComposeArgs)
+    $global:LASTEXITCODE = 0
+    & docker compose @EnvArgs -f $ComposeFile @ComposeArgs
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+}
+
 switch ($Action) {
     "up" {
-        docker compose @EnvArgs -f $ComposeFile up -d --build --wait
+        Invoke-Compose @("up", "-d", "--build", "--wait", "--remove-orphans")
     }
     "status" {
-        docker compose @EnvArgs -f $ComposeFile ps
+        Invoke-Compose @("ps")
     }
     "reset" {
-        docker compose @EnvArgs -f $ComposeFile down -v
-        docker compose @EnvArgs -f $ComposeFile up -d --build --wait
+        Invoke-Compose @("down", "-v", "--remove-orphans")
+        Invoke-Compose @("up", "-d", "--build", "--wait", "--remove-orphans")
     }
     "down" {
-        docker compose @EnvArgs -f $ComposeFile down -v
+        Invoke-Compose @("down", "-v", "--remove-orphans")
     }
 }
