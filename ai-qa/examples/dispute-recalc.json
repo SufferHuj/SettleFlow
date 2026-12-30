@@ -1,0 +1,23 @@
+{
+  "policy": {
+    "currency": "EUR",
+    "interchangeBps": 180,
+    "fixedFeeMinor": 20,
+    "rollingReserveBps": 200,
+    "payoutThreshold": "50.00",
+    "highValueThreshold": "500.00"
+  },
+  "acquirerEvents": [
+    { "paymentRef": "EUR-OK", "eventType": "CAPTURE", "amount": 200.00 },
+    { "paymentRef": "EUR-DIFF", "eventType": "CAPTURE", "amount": 150.00 }
+  ],
+  "ledgerPostings": [
+    { "paymentRef": "EUR-OK", "postingType": "CAPTURE", "amount": 200.00 },
+    { "paymentRef": "EUR-DIFF", "postingType": "CAPTURE", "amount": 149.99 }
+  ],
+  "resolutions": {
+    "EUR-DIFF": { "action": "ADJUST", "adjustedAmount": 150.00 }
+  },
+  "lastAdjustedBy": "analyst-1",
+  "requestedApprover": "approver-2"
+}
