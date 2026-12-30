@@ -16,6 +16,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Service is unhealthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
   /openapi.yaml:
     get:
       summary: OpenAPI specification document
@@ -83,6 +89,8 @@ paths:
       responses:
         "204":
           description: Merchant deleted
+        "400":
+          $ref: "#/components/responses/Error400"
         "404":
           $ref: "#/components/responses/Error404"
   /api/v1/batches:
@@ -121,6 +129,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BatchResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
         "404":
           $ref: "#/components/responses/Error404"
     delete:
@@ -130,6 +140,8 @@ paths:
       responses:
         "204":
           description: Batch deleted
+        "400":
+          $ref: "#/components/responses/Error400"
         "404":
           $ref: "#/components/responses/Error404"
   /api/v1/batches/{batchId}/items:
@@ -171,6 +183,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ItemResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
         "404":
           $ref: "#/components/responses/Error404"
   /api/v1/batches/{batchId}/items/{itemId}/cases:
@@ -215,6 +229,8 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/CaseResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
         "404":
           $ref: "#/components/responses/Error404"
   /api/v1/batches/{batchId}/items/{itemId}/resolve:
@@ -288,6 +304,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BatchResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
         "403":
           $ref: "#/components/responses/Error403"
         "404":
@@ -306,6 +324,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ExportJobResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
         "404":
           $ref: "#/components/responses/Error404"
         "409":
@@ -322,6 +342,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ExportJobResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
         "404":
           $ref: "#/components/responses/Error404"
   /api/v1/exports/{exportId}/download:
@@ -337,6 +359,8 @@ paths:
               schema:
                 type: string
                 format: binary
+        "400":
+          $ref: "#/components/responses/Error400"
         "404":
           $ref: "#/components/responses/Error404"
         "409":
@@ -353,6 +377,8 @@ paths:
             text/csv:
               schema:
                 type: string
+        "400":
+          $ref: "#/components/responses/Error400"
         "404":
           $ref: "#/components/responses/Error404"
         "409":

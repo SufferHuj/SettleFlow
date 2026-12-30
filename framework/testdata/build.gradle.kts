@@ -1,6 +1,7 @@
 plugins {
     id("settleflow.kotlin-base")
     id("settleflow.quality")
+    id("settleflow.test-suite")
 }
 
 dependencies {
@@ -9,4 +10,5 @@ dependencies {
     api(projects.framework.clients)
     api(projects.framework.messaging)
     api(libs.datafaker)
+    testImplementation(libs.ktor.client.mock)
 }

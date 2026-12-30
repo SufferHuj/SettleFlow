@@ -234,11 +234,16 @@ object BatchRepository {
     fun deleteById(
         conn: Connection,
         id: UUID,
-    ): Boolean =
-        conn.prepareStatement("DELETE FROM settlement_batch WHERE id = ?").use { stmt ->
+    ): Boolean {
+        conn.prepareStatement("DELETE FROM idempotency_record WHERE scope = ?").use { stmt ->
+            stmt.bind("approve:$id")
+            stmt.executeUpdate()
+        }
+        return conn.prepareStatement("DELETE FROM settlement_batch WHERE id = ?").use { stmt ->
             stmt.bind(id)
             stmt.executeUpdate() > 0
         }
+    }
 
     private fun countRows(
         conn: Connection,

@@ -11,6 +11,7 @@ object PayoutAndControlOracle {
         totals: TotalsExpectation,
         lastAdjustedBy: String? = null,
         requestedApprover: String? = null,
+        requestedApproverRole: OracleActorRole? = null,
     ): ControlExpectation {
         val decision =
             when {
@@ -21,10 +22,13 @@ object PayoutAndControlOracle {
         val requiresDualControl = totals.netPayout.abs() > policy.highValueThreshold
         val sameActor =
             lastAdjustedBy != null && requestedApprover != null && lastAdjustedBy == requestedApprover
+        val roleAllowed =
+            requestedApproverRole == null || requestedApproverRole == OracleActorRole.FINANCE_APPROVER
         return ControlExpectation(
             payoutDecision = decision,
             requiresDualControl = requiresDualControl,
-            canSelfApprove = !(requiresDualControl && sameActor),
+            canSelfApprove = !requiresDualControl,
+            approvalAllowed = roleAllowed && !(requiresDualControl && sameActor),
         )
     }
 }

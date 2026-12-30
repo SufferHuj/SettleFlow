@@ -1,7 +1,7 @@
 {
   "policy": {
     "currency": "JPY",
-    "interchangeBps": 300,
+    "interchangeBps": 250,
     "fixedFeeMinor": 50,
     "rollingReserveBps": 0,
     "payoutThreshold": "5000",
@@ -9,10 +9,10 @@
   },
   "acquirerEvents": [
     { "paymentRef": "JPY-1", "eventType": "CAPTURE", "amount": 10000 },
-    { "paymentRef": "JPY-2", "eventType": "CAPTURE", "amount": 333 }
+    { "paymentRef": "JPY-2", "eventType": "CAPTURE", "amount": 1020 }
   ],
   "ledgerPostings": [
     { "paymentRef": "JPY-1", "postingType": "CAPTURE", "amount": 10000 },
-    { "paymentRef": "JPY-2", "postingType": "CAPTURE", "amount": 333 }
+    { "paymentRef": "JPY-2", "postingType": "CAPTURE", "amount": 1020 }
   ]
 }

@@ -1,5 +1,7 @@
 package io.github.sufferhuj.settleflow.database
 
+import com.fasterxml.jackson.databind.JsonNode
+import io.github.sufferhuj.settleflow.core.JsonMapper
 import io.github.sufferhuj.settleflow.db.generated.tables.references.ACQUIRER_EVENT
 import io.github.sufferhuj.settleflow.db.generated.tables.references.BATCH_AUDIT_LOG
 import io.github.sufferhuj.settleflow.db.generated.tables.references.DISCREPANCY_CASE
@@ -14,12 +16,17 @@ import java.util.UUID
 data class BatchDbSnapshot(
     val id: UUID,
     val status: String,
+    val expectedEventCount: Int?,
     val receivedEventCount: Int,
     val grossCaptured: BigDecimal,
+    val totalRefunds: BigDecimal,
+    val totalChargebacks: BigDecimal,
     val processingFees: BigDecimal,
     val rollingReserve: BigDecimal,
     val netPayout: BigDecimal,
     val payoutDecision: String?,
+    val lastAdjustedBy: String?,
+    val approvedBy: String?,
 )
 
 data class AuditLogRow(
@@ -27,6 +34,7 @@ data class AuditLogRow(
     val fromStatus: String?,
     val toStatus: String?,
     val actorId: String,
+    val details: JsonNode,
 )
 
 class SettlementQueries(
@@ -44,27 +52,23 @@ class SettlementQueries(
     fun findBatchSnapshot(batchKey: String): BatchDbSnapshot? =
         db.read { dsl ->
             dsl
-                .select(
-                    SETTLEMENT_BATCH.ID,
-                    SETTLEMENT_BATCH.STATUS,
-                    SETTLEMENT_BATCH.RECEIVED_EVENT_COUNT,
-                    SETTLEMENT_BATCH.GROSS_CAPTURED,
-                    SETTLEMENT_BATCH.PROCESSING_FEES,
-                    SETTLEMENT_BATCH.ROLLING_RESERVE,
-                    SETTLEMENT_BATCH.NET_PAYOUT,
-                    SETTLEMENT_BATCH.PAYOUT_DECISION,
-                ).from(SETTLEMENT_BATCH)
+                .selectFrom(SETTLEMENT_BATCH)
                 .where(SETTLEMENT_BATCH.BATCH_KEY.eq(batchKey))
                 .fetchOne { record ->
                     BatchDbSnapshot(
-                        id = record.getValue(SETTLEMENT_BATCH.ID) ?: error("batch.id is null"),
-                        status = record.getValue(SETTLEMENT_BATCH.STATUS) ?: error("batch.status is null"),
-                        receivedEventCount = record.getValue(SETTLEMENT_BATCH.RECEIVED_EVENT_COUNT) ?: 0,
-                        grossCaptured = record.getValue(SETTLEMENT_BATCH.GROSS_CAPTURED) ?: BigDecimal.ZERO,
-                        processingFees = record.getValue(SETTLEMENT_BATCH.PROCESSING_FEES) ?: BigDecimal.ZERO,
-                        rollingReserve = record.getValue(SETTLEMENT_BATCH.ROLLING_RESERVE) ?: BigDecimal.ZERO,
-                        netPayout = record.getValue(SETTLEMENT_BATCH.NET_PAYOUT) ?: BigDecimal.ZERO,
-                        payoutDecision = record.getValue(SETTLEMENT_BATCH.PAYOUT_DECISION),
+                        id = record.id,
+                        status = record.status,
+                        expectedEventCount = record.expectedEventCount,
+                        receivedEventCount = record.receivedEventCount ?: 0,
+                        grossCaptured = record.grossCaptured ?: BigDecimal.ZERO,
+                        totalRefunds = record.totalRefunds ?: BigDecimal.ZERO,
+                        totalChargebacks = record.totalChargebacks ?: BigDecimal.ZERO,
+                        processingFees = record.processingFees ?: BigDecimal.ZERO,
+                        rollingReserve = record.rollingReserve ?: BigDecimal.ZERO,
+                        netPayout = record.netPayout ?: BigDecimal.ZERO,
+                        payoutDecision = record.payoutDecision,
+                        lastAdjustedBy = record.lastAdjustedBy,
+                        approvedBy = record.approvedBy,
                     )
                 }
         }
@@ -108,19 +112,34 @@ class SettlementQueries(
     fun findMismatchDetailsJson(
         batchId: UUID,
         paymentRef: String,
+        eventType: String? = null,
     ): String? =
         db.read { dsl ->
+            val baseCondition =
+                RECONCILIATION_ITEM.BATCH_ID
+                    .eq(batchId)
+                    .and(RECONCILIATION_ITEM.PAYMENT_REF.eq(paymentRef))
+            val condition =
+                if (eventType != null) {
+                    baseCondition.and(RECONCILIATION_ITEM.EVENT_TYPE.eq(eventType))
+                } else {
+                    baseCondition
+                }
             dsl
                 .select(RECONCILIATION_ITEM.MISMATCH_DETAILS)
                 .from(RECONCILIATION_ITEM)
-                .where(
-                    RECONCILIATION_ITEM.BATCH_ID
-                        .eq(batchId)
-                        .and(RECONCILIATION_ITEM.PAYMENT_REF.eq(paymentRef)),
-                ).limit(1)
+                .where(condition)
+                .orderBy(RECONCILIATION_ITEM.EVENT_TYPE.asc(), RECONCILIATION_ITEM.ID.asc())
+                .limit(1)
                 .fetchOne(RECONCILIATION_ITEM.MISMATCH_DETAILS)
                 ?.data()
         }
+
+    fun findMismatchDetails(
+        batchId: UUID,
+        paymentRef: String,
+        eventType: String? = null,
+    ): JsonNode? = findMismatchDetailsJson(batchId, paymentRef, eventType)?.let(JsonMapper.shared::readTree)
 
     fun listAuditLogs(
         batchId: UUID,
@@ -128,32 +147,35 @@ class SettlementQueries(
     ): List<AuditLogRow> =
         db.read { dsl ->
             dsl
-                .select(
-                    BATCH_AUDIT_LOG.EVENT_TYPE,
-                    BATCH_AUDIT_LOG.FROM_STATUS,
-                    BATCH_AUDIT_LOG.TO_STATUS,
-                    BATCH_AUDIT_LOG.ACTOR_ID,
-                ).from(BATCH_AUDIT_LOG)
+                .selectFrom(BATCH_AUDIT_LOG)
                 .where(BATCH_AUDIT_LOG.BATCH_ID.eq(batchId))
-                .orderBy(BATCH_AUDIT_LOG.ID.asc())
+                .orderBy(BATCH_AUDIT_LOG.CREATED_AT.asc(), BATCH_AUDIT_LOG.ID.asc())
                 .limit(limit)
                 .fetch { row ->
                     AuditLogRow(
-                        eventType = row.getValue(BATCH_AUDIT_LOG.EVENT_TYPE).orEmpty(),
-                        fromStatus = row.getValue(BATCH_AUDIT_LOG.FROM_STATUS),
-                        toStatus = row.getValue(BATCH_AUDIT_LOG.TO_STATUS),
-                        actorId = row.getValue(BATCH_AUDIT_LOG.ACTOR_ID).orEmpty(),
+                        eventType = row.eventType,
+                        fromStatus = row.fromStatus,
+                        toStatus = row.toStatus,
+                        actorId = row.actorId,
+                        details = parseJsonOrEmpty(row.details?.data()),
                     )
                 }
         }
 
-    fun countRowsByMerchant(merchantId: UUID): Int =
+    fun countBatchesByMerchant(merchantId: UUID): Int =
         db.read { dsl ->
             dsl
                 .select(DSL.count())
                 .from(SETTLEMENT_BATCH)
                 .where(SETTLEMENT_BATCH.MERCHANT_ID.eq(merchantId))
                 .fetchOne(0, Int::class.java) ?: 0
+        }
+
+    private fun parseJsonOrEmpty(raw: String?): JsonNode =
+        if (raw.isNullOrBlank()) {
+            JsonMapper.shared.createObjectNode()
+        } else {
+            JsonMapper.shared.readTree(raw)
         }
 
     companion object {

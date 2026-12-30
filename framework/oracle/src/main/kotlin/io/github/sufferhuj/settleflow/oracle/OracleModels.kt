@@ -31,6 +31,20 @@ enum class OracleMatchStatus {
     WRITTEN_OFF,
 }
 
+enum class OracleBatchStatus {
+    INGESTING,
+    GATE_FAILED,
+    NEEDS_REVIEW,
+    READY_FOR_APPROVAL,
+    APPROVED,
+    SETTLED,
+}
+
+enum class OracleActorRole {
+    FINANCE_ANALYST,
+    FINANCE_APPROVER,
+}
+
 enum class OraclePayoutDecision {
     PAYOUT_SCHEDULED,
     CARRIED_FORWARD,
@@ -92,6 +106,7 @@ data class ControlExpectation(
     val payoutDecision: OraclePayoutDecision,
     val requiresDualControl: Boolean,
     val canSelfApprove: Boolean,
+    val approvalAllowed: Boolean,
 )
 
 data class OracleScenarioInput(
@@ -102,6 +117,9 @@ data class OracleScenarioInput(
     val resolutions: Map<String, ItemResolution> = emptyMap(),
     val lastAdjustedBy: String? = null,
     val requestedApprover: String? = null,
+    val requestedApproverRole: OracleActorRole? = null,
+    val previousBatchStatus: OracleBatchStatus? = null,
+    val previousNetPayout: BigDecimal? = null,
 )
 
 data class OracleBatchExpectation(
@@ -109,5 +127,10 @@ data class OracleBatchExpectation(
     val totals: TotalsExpectation,
     val control: ControlExpectation,
     val hasUnresolvedItems: Boolean,
-    val expectedBatchStatus: String,
+    val expectedBatchStatus: OracleBatchStatus,
 )
+
+internal fun itemKey(
+    paymentRef: String,
+    eventType: OracleEventType,
+): String = "$paymentRef:${eventType.name}"

@@ -82,11 +82,19 @@ object MerchantRepository {
     fun deleteById(
         conn: Connection,
         id: UUID,
-    ): Boolean =
-        conn.prepareStatement("DELETE FROM merchant WHERE id = ?").use { stmt ->
+    ): Boolean {
+        val deleteIdempotencySql =
+            "DELETE FROM idempotency_record " +
+                "WHERE scope IN (SELECT 'approve:' || id::text FROM settlement_batch WHERE merchant_id = ?)"
+        conn.prepareStatement(deleteIdempotencySql).use { stmt ->
+            stmt.bind(id)
+            stmt.executeUpdate()
+        }
+        return conn.prepareStatement("DELETE FROM merchant WHERE id = ?").use { stmt ->
             stmt.bind(id)
             stmt.executeUpdate() > 0
         }
+    }
 
     private fun mapRow(rs: ResultSet): MerchantRecord =
         MerchantRecord(

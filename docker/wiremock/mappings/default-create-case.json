@@ -10,9 +10,6 @@
       "Content-Type": "application/json"
     },
     "transformers": ["response-template"],
-    "jsonBody": {
-      "caseId": "SF-{{randomValue length=8 type='ALPHANUMERIC' uppercase=true}}",
-      "caseUrl": "http://localhost:8089/cases/SF-{{randomValue length=8 type='ALPHANUMERIC' uppercase=true}}"
-    }
+    "body": "{{#assign 'caseId'}}SF-{{randomValue length=8 type='ALPHANUMERIC' uppercase=true}}{{/assign}}{\"caseId\":\"{{caseId}}\",\"caseUrl\":\"http://localhost:8089/cases/{{caseId}}\"}"
   }
 }

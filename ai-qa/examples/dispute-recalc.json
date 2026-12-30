@@ -8,16 +8,19 @@
     "highValueThreshold": "500.00"
   },
   "acquirerEvents": [
-    { "paymentRef": "EUR-OK", "eventType": "CAPTURE", "amount": 200.00 },
-    { "paymentRef": "EUR-DIFF", "eventType": "CAPTURE", "amount": 150.00 }
+    { "paymentRef": "EUR-OK", "eventType": "CAPTURE", "amount": 600.00 },
+    { "paymentRef": "EUR-DIFF", "eventType": "CAPTURE", "amount": 150.00 },
+    { "paymentRef": "EUR-WO", "eventType": "CAPTURE", "amount": 40.00 }
   ],
   "ledgerPostings": [
-    { "paymentRef": "EUR-OK", "postingType": "CAPTURE", "amount": 200.00 },
+    { "paymentRef": "EUR-OK", "postingType": "CAPTURE", "amount": 600.00 },
     { "paymentRef": "EUR-DIFF", "postingType": "CAPTURE", "amount": 149.99 }
   ],
   "resolutions": {
-    "EUR-DIFF": { "action": "ADJUST", "adjustedAmount": 150.00 }
+    "EUR-DIFF:CAPTURE": { "action": "ADJUST", "adjustedAmount": 150.00 },
+    "EUR-WO:CAPTURE": { "action": "WRITE_OFF" }
   },
   "lastAdjustedBy": "analyst-1",
-  "requestedApprover": "approver-2"
+  "requestedApprover": "approver-2",
+  "requestedApproverRole": "FINANCE_APPROVER"
 }

@@ -11,11 +11,10 @@ dependencies {
     jooqCodegen(libs.jooq.meta.extensions)
 }
 
-val generatedJooqDir = layout.buildDirectory.dir("generated-src/jooq/main")
 val ddlMigrationsDir = layout.buildDirectory.dir("ddl-migrations")
 
 val syncDdlMigrations by tasks.registering(Sync::class) {
-    from(layout.projectDirectory.dir("../../sut/src/main/resources/db/migration")) {
+    from(rootProject.layout.projectDirectory.dir("sut/src/main/resources/db/migration")) {
         include("*.sql")
     }
     into(ddlMigrationsDir)
@@ -48,35 +47,26 @@ jooq {
             }
             target {
                 packageName = "io.github.sufferhuj.settleflow.db.generated"
-                directory = generatedJooqDir.get().asFile.absolutePath
+                directory = "build/generated-src/jooq/main"
             }
             generate {
                 isImmutablePojos = true
                 isRecords = true
                 isJavaTimeTypes = true
+                isKotlinNotNullPojoAttributes = true
+                isKotlinNotNullRecordAttributes = true
             }
         }
     }
 }
 
-sourceSets {
-    main {
-        kotlin.srcDir(generatedJooqDir)
-    }
-}
-
 tasks.named("jooqCodegen") {
     dependsOn(syncDdlMigrations)
-    inputs.dir(ddlMigrationsDir)
+    inputs.files(syncDdlMigrations).withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
-tasks
-    .matching { task ->
-        task.name == "compileKotlin" ||
-            task.name == "detektMain" ||
-            task.name.startsWith("runKtlint")
-    }.configureEach {
-        if (name != "runKtlintCheckOverKotlinScripts" && name != "runKtlintFormatOverKotlinScripts") {
-            dependsOn(tasks.named("jooqCodegen"))
-        }
+sourceSets {
+    main {
+        kotlin.srcDir(tasks.named("jooqCodegen"))
     }
+}

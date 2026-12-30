@@ -9,6 +9,11 @@ application {
     mainClass.set("io.github.sufferhuj.settleflow.oracle.cli.OracleCliKt")
 }
 
+tasks.named<JavaExec>("run") {
+    workingDir = rootProject.projectDir
+    standardInput = System.`in`
+}
+
 dependencies {
-    api(libs.bundles.jackson)
+    implementation(libs.jackson.module.kotlin)
 }

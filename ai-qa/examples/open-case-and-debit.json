@@ -1,0 +1,22 @@
+{
+  "policy": {
+    "currency": "USD",
+    "interchangeBps": 250,
+    "fixedFeeMinor": 30,
+    "rollingReserveBps": 500,
+    "payoutThreshold": "100.00",
+    "highValueThreshold": "500.00"
+  },
+  "acquirerEvents": [
+    { "paymentRef": "PAY-200", "eventType": "CAPTURE", "amount": 100.00 },
+    { "paymentRef": "PAY-200", "eventType": "REFUND", "amount": 40.00 },
+    { "paymentRef": "PAY-201", "eventType": "CHARGEBACK", "amount": 250.00 }
+  ],
+  "ledgerPostings": [
+    { "paymentRef": "PAY-200", "postingType": "CAPTURE", "amount": 100.00 },
+    { "paymentRef": "PAY-201", "postingType": "CHARGEBACK", "amount": 250.00 }
+  ],
+  "openCaseRefs": [
+    "PAY-200:REFUND"
+  ]
+}

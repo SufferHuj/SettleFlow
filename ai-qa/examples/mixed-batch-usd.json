@@ -13,10 +13,14 @@
     { "paymentRef": "PAY-102", "eventType": "CHARGEBACK", "amount": 50.00 }
   ],
   "ledgerPostings": [
-    { "paymentRef": "PAY-100", "postingType": "CAPTURE", "amount": 1000.00 },
+    { "paymentRef": "PAY-100", "postingType": "CAPTURE", "amount": 999.50 },
     { "paymentRef": "PAY-101", "postingType": "REFUND", "amount": 200.00 },
     { "paymentRef": "PAY-102", "postingType": "CHARGEBACK", "amount": 50.00 }
   ],
+  "resolutions": {
+    "PAY-100:CAPTURE": { "action": "ADJUST", "adjustedAmount": 1000.00 }
+  },
   "lastAdjustedBy": "analyst-1",
-  "requestedApprover": "analyst-1"
+  "requestedApprover": "analyst-1",
+  "requestedApproverRole": "FINANCE_APPROVER"
 }

@@ -147,13 +147,13 @@ data class ItemDto(
     val matchStatus: MatchStatus,
     val acquirerAmount: String?,
     val ledgerAmount: String?,
-    val ledgerType: String?,
-    val ledgerStatus: String?,
+    val ledgerType: EventType?,
+    val ledgerStatus: LedgerStatus?,
     val effectiveAmount: String?,
-    val effectiveType: String?,
+    val effectiveType: EventType?,
     val mismatchDetails: JsonNode,
     val includedInTotals: Boolean,
-    val resolutionAction: String?,
+    val resolutionAction: ResolutionAction?,
     val resolvedBy: String?,
     val resolvedAt: String?,
     val createdAt: String,
@@ -213,7 +213,12 @@ data class AcquirerBatchClosedMessage(
     val settlementDate: LocalDate,
     val expectedEventCount: Int,
     val status: String,
-)
+) {
+    companion object {
+        const val STATUS_SEALED = "SEALED"
+        const val STATUS_ABORTED = "ABORTED"
+    }
+}
 
 data class LedgerPostingMessage(
     val merchantId: String,

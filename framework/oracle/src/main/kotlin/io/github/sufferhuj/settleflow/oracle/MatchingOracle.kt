@@ -10,34 +10,54 @@ object MatchingOracle {
         openCaseRefs: Set<String> = emptySet(),
     ): List<MatchedItemExpectation> {
         val ledgerByRef = ledgerPostings.associateBy(LedgerLeg::paymentRef)
-        val seenRefs = mutableSetOf<String>()
+        val acquirerDeduped = acquirerEvents.distinctBy { it.paymentRef to it.eventType }
+        val seenRefs = acquirerDeduped.mapTo(mutableSetOf(), AcquirerLeg::paymentRef)
+        val ledgerOnlyLegs = ledgerByRef.values.filter { posting -> posting.paymentRef !in seenRefs }
+
+        val refCounts =
+            buildMap<String, Int> {
+                acquirerDeduped.forEach { put(it.paymentRef, (get(it.paymentRef) ?: 0) + 1) }
+                ledgerOnlyLegs.forEach { put(it.paymentRef, (get(it.paymentRef) ?: 0) + 1) }
+            }
 
         val acquirerMatched =
-            acquirerEvents
-                .distinctBy { it.paymentRef to it.eventType }
-                .map { acq ->
-                    seenRefs.add(acq.paymentRef)
-                    val ledger = ledgerByRef[acq.paymentRef]
-                    val hasOpenCase = acq.paymentRef in openCaseRefs
-                    classifyAcquirerLeg(acq, ledger, hasOpenCase)
-                }
+            acquirerDeduped.map { acq ->
+                val ledger = ledgerByRef[acq.paymentRef]
+                val hasOpenCase = hasOpenCaseForItem(acq.paymentRef, acq.eventType, openCaseRefs, refCounts)
+                classifyAcquirerLeg(acq, ledger, hasOpenCase)
+            }
 
         val ledgerOnly =
-            ledgerPostings
-                .filter { posting -> posting.paymentRef !in seenRefs }
-                .map { posting ->
-                    MatchedItemExpectation(
-                        paymentRef = posting.paymentRef,
-                        eventType = posting.postingType,
-                        matchStatus = OracleMatchStatus.LEDGER_ONLY,
-                        effectiveAmount = null,
-                        delta = null,
-                        includedInTotals = false,
-                        hasOpenCase = posting.paymentRef in openCaseRefs,
-                    )
-                }
+            ledgerOnlyLegs.map { posting ->
+                val hasOpenCase = hasOpenCaseForItem(posting.paymentRef, posting.postingType, openCaseRefs, refCounts)
+                MatchedItemExpectation(
+                    paymentRef = posting.paymentRef,
+                    eventType = posting.postingType,
+                    matchStatus = OracleMatchStatus.LEDGER_ONLY,
+                    effectiveAmount = null,
+                    delta = null,
+                    includedInTotals = false,
+                    hasOpenCase = hasOpenCase,
+                )
+            }
 
-        return (acquirerMatched + ledgerOnly).sortedBy(MatchedItemExpectation::paymentRef)
+        return (acquirerMatched + ledgerOnly).sortedWith(
+            compareBy(MatchedItemExpectation::paymentRef, MatchedItemExpectation::eventType),
+        )
+    }
+
+    private fun hasOpenCaseForItem(
+        paymentRef: String,
+        eventType: OracleEventType,
+        openCaseRefs: Set<String>,
+        refCounts: Map<String, Int>,
+    ): Boolean {
+        val compositeKey = itemKey(paymentRef, eventType)
+        val hasPlain = paymentRef in openCaseRefs
+        require(!(hasPlain && (refCounts[paymentRef] ?: 0) > 1)) {
+            "Ambiguous openCaseRef '$paymentRef': multiple event types exist; use '$compositeKey'"
+        }
+        return compositeKey in openCaseRefs || hasPlain
     }
 
     private fun classifyAcquirerLeg(
@@ -72,7 +92,7 @@ object MatchingOracle {
                     eventType = acq.eventType,
                     matchStatus = OracleMatchStatus.AMOUNT_MISMATCH,
                     effectiveAmount = null,
-                    delta = acq.amount.subtract(ledger.amount),
+                    delta = acq.amount.subtract(ledger.amount).stripTrailingZeros(),
                     includedInTotals = false,
                     hasOpenCase = hasOpenCase,
                 )
