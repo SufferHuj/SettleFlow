@@ -5,11 +5,15 @@ import io.github.sufferhuj.settleflow.clients.WireMockAdminClient
 import io.github.sufferhuj.settleflow.clients.WorkflowApiClient
 import io.github.sufferhuj.settleflow.core.ApiResponse
 import io.github.sufferhuj.settleflow.core.step
+import io.github.sufferhuj.settleflow.database.BatchDbSnapshot
+import io.github.sufferhuj.settleflow.messaging.awaitUntil
 import io.github.sufferhuj.settleflow.models.ActorRole
 import io.github.sufferhuj.settleflow.models.BatchDto
 import io.github.sufferhuj.settleflow.models.BatchStatus
 import io.github.sufferhuj.settleflow.models.CaseDto
 import io.github.sufferhuj.settleflow.models.CaseStatus
+import io.github.sufferhuj.settleflow.models.ItemDto
+import io.github.sufferhuj.settleflow.models.MerchantDto
 import io.github.sufferhuj.settleflow.oracle.OracleBatchExpectation
 import io.github.sufferhuj.settleflow.oracle.OracleScenarioInput
 import io.github.sufferhuj.settleflow.oracle.SettleFlowOracle
@@ -33,6 +37,7 @@ import io.github.sufferhuj.settleflow.testdata.SettlementDataFactory
 import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.inspectors.forAll
+import io.kotest.matchers.collections.shouldBeIn
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -52,11 +57,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import org.apache.kafka.clients.producer.RecordMetadata
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import java.math.BigDecimal
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 @Tag(SuiteTags.CONCURRENCY)
 @Epic(Epics.RESILIENCE_CONCURRENCY)
@@ -101,6 +109,7 @@ class ConcurrencyRaceTest {
     fun parallelDuplicateKafkaStormDeduplicatesToSingleEventAndExactTotals() =
         SuiteEnvironment.runE2eTest(layer = Layers.CONCURRENCY) {
             val merchant = step("Create isolated merchant") { createMerchant() }
+            val sentinelMerchant = step("Create sentinel merchant for clearing watermark") { createMerchant() }
             val batchKey = SettlementDataFactory.uniqueToken("kstorm")
             val paymentRef = SettlementDataFactory.uniqueToken("pay-storm")
             val eventAmount = SettlementDataFactory.defaultAmount(STORM_AMOUNT_UNITS, merchant.currency)
@@ -133,27 +142,54 @@ class ConcurrencyRaceTest {
                 SuiteEnvironment.awaitLedgerAmount(paymentRef, eventAmount)
             }
 
-            step("Release $KAFKA_STORM_COUNT duplicate clearing publishes on barrier") {
-                val metadata = runWithBarrier(KAFKA_STORM_COUNT) { publishClearing(clearing) }
-                withClue("All $KAFKA_STORM_COUNT duplicate Kafka publishes must be acked") {
-                    metadata shouldHaveSize KAFKA_STORM_COUNT
+            val targetMetadata =
+                step("Release $KAFKA_STORM_COUNT duplicate clearing publishes on barrier") {
+                    val metadata = runWithBarrier(KAFKA_STORM_COUNT) { publishClearing(clearing) }
+                    withClue("All $KAFKA_STORM_COUNT duplicate Kafka publishes must be acked") {
+                        metadata shouldHaveSize KAFKA_STORM_COUNT
+                    }
+                    metadata
                 }
-            }
 
-            step("Seal batch and await READY_FOR_APPROVAL") {
-                publishBatchClosed(
-                    SettlementDataFactory.acquirerBatchClosedMessage(
-                        merchantId = merchant.id,
-                        batchKey = batchKey,
-                        expectedEventCount = 1,
-                    ),
-                )
+            step("Publish sentinel clearing on same partition and seal batch") {
+                publishSentinelAndSealBatch(merchant.id, batchKey, sentinelMerchant, targetMetadata)
             }
 
             step("Verify deduplicated event count and 1x oracle totals") {
                 assertKafkaStormOutcome(batchKey, eventAmount, oracle)
             }
         }
+
+    private suspend fun FixtureScope.publishSentinelAndSealBatch(
+        merchantId: String,
+        batchKey: String,
+        sentinelMerchant: MerchantDto,
+        targetMetadata: List<RecordMetadata>,
+    ) {
+        val sentinelBatchKey = SettlementDataFactory.uniqueToken("kstorm-wm")
+        val sentinelRef = SettlementDataFactory.uniqueToken("pay-storm-wm")
+        val sentinelMeta =
+            publishClearing(
+                SettlementDataFactory.acquirerClearingMessage(
+                    merchantId = sentinelMerchant.id,
+                    batchKey = sentinelBatchKey,
+                    paymentRef = sentinelRef,
+                    currency = sentinelMerchant.currency,
+                    amount = SettlementDataFactory.defaultAmount(SENTINEL_AMOUNT_UNITS, sentinelMerchant.currency),
+                ),
+            )
+        withClue("Sentinel clearing must share partition with all duplicate target publishes") {
+            targetMetadata.forAll { meta -> meta.partition() shouldBe sentinelMeta.partition() }
+        }
+        publishBatchClosed(
+            SettlementDataFactory.acquirerBatchClosedMessage(
+                merchantId = merchantId,
+                batchKey = batchKey,
+                expectedEventCount = 1,
+            ),
+        )
+        SuiteEnvironment.awaitAcquirerEventCount(sentinelBatchKey, 1)
+    }
 
     @Test
     @Story(Stories.APPROVE_RACE)
@@ -162,14 +198,15 @@ class ConcurrencyRaceTest {
     fun parallelApprovalSerializesToSingleApprovedAuditEntry() =
         SuiteEnvironment.runE2eTest(layer = Layers.CONCURRENCY) {
             val ctx = step("Prepare READY_FOR_APPROVAL batch") { prepareReadyBatch() }
-            val approverId = SettlementDataFactory.uniqueToken("approver")
+            val approverPrefix = SettlementDataFactory.uniqueToken("approver")
+            val callerIds = (0 until APPROVE_RACE_COUNT).map { index -> "$approverPrefix-$index" }
 
             val responses =
                 step("Release $APPROVE_RACE_COUNT parallel POST /approve calls with distinct Idempotency-Keys") {
                     runWithBarrier(APPROVE_RACE_COUNT) { index ->
                         WorkflowApiClient.approveBatch(
                             batchId = ctx.batchId,
-                            actorId = approverId,
+                            actorId = callerIds[index],
                             role = ActorRole.FINANCE_APPROVER,
                             idempotencyKey = SettlementDataFactory.idempotencyKey("apr-race-$index"),
                             expectedStatus = null,
@@ -177,8 +214,36 @@ class ConcurrencyRaceTest {
                     }
                 }
 
-            step("Verify 1x 200, 7x 409 INVALID_BATCH_STATE, APPROVED state, and 1 BATCH_APPROVED audit row") {
-                assertApprovalRaceOutcome(ctx, approverId, responses)
+            step("Verify 1x 200, 7x 409 INVALID_BATCH_STATE, oracle totals, and 1 BATCH_APPROVED audit row") {
+                assertApprovalRaceOutcome(ctx, callerIds, responses)
+            }
+        }
+
+    @Test
+    @Story(Stories.APPROVE_RACE)
+    @Severity(SeverityLevel.CRITICAL)
+    @Description(ConcurrencyDescriptions.CONCURRENT_APPROVAL_RACE)
+    fun parallelApprovalWithSameIdempotencyKeyReplaysIdenticalResponse() =
+        SuiteEnvironment.runE2eTest(layer = Layers.CONCURRENCY) {
+            val ctx = step("Prepare READY_FOR_APPROVAL batch") { prepareReadyBatch() }
+            val approverId = SettlementDataFactory.uniqueToken("approver-idem")
+            val sharedKey = SettlementDataFactory.idempotencyKey("apr-same")
+
+            val responses =
+                step("Release $APPROVE_RACE_COUNT parallel POST /approve calls with identical Idempotency-Key") {
+                    runWithBarrier(APPROVE_RACE_COUNT) {
+                        WorkflowApiClient.approveBatch(
+                            batchId = ctx.batchId,
+                            actorId = approverId,
+                            role = ActorRole.FINANCE_APPROVER,
+                            idempotencyKey = sharedKey,
+                            expectedStatus = null,
+                        )
+                    }
+                }
+
+            step("Verify 8x 200 identical replays, APPROVED state, oracle totals, and 1 BATCH_APPROVED audit row") {
+                assertSameKeyApprovalRaceOutcome(ctx, approverId, responses)
             }
         }
 
@@ -189,7 +254,7 @@ class ConcurrencyRaceTest {
         val created = responses.filter { it.status == HttpStatusCode.Created }
         val conflicts = responses.filter { it.status == HttpStatusCode.Conflict }
         val auditLogs = SuiteEnvironment.queries.listAuditLogs(ctx.batchUuid)
-        val trackerCalls = WireMockAdminClient.countCaseTrackerCalls(ctx.batchKey, ctx.paymentRef)
+        val trackerCalls = awaitCaseTrackerCallCount(ctx.batchKey, ctx.paymentRef, expectedCount = 1)
 
         assertSoftly {
             withClue("Total responses received") { responses shouldHaveSize CASE_RACE_COUNT }
@@ -200,11 +265,14 @@ class ConcurrencyRaceTest {
             conflicts.forAll { resp ->
                 assertProblem(resp, HttpStatusCode.Conflict.value, CODE_DUPLICATE_CASE)
             }
-            val winner = created.first().body()
-            withClue("Winner case status must be OPEN") { winner.status shouldBe CaseStatus.OPEN }
-            withClue("Winner externalCaseId format") { winner.externalCaseId shouldMatch EXTERNAL_CASE_ID_REGEX }
-            withClue("Winner externalCaseUrl must match externalCaseId") {
-                winner.externalCaseUrl shouldEndWith "/cases/${winner.externalCaseId}"
+            val winner = created.singleOrNull()?.body()
+            withClue("Winner 201 case response must be present") { winner.shouldNotBeNull() }
+            if (winner != null) {
+                withClue("Winner case status must be OPEN") { winner.status shouldBe CaseStatus.OPEN }
+                withClue("Winner externalCaseId format") { winner.externalCaseId shouldMatch EXTERNAL_CASE_ID_REGEX }
+                withClue("Winner externalCaseUrl must match externalCaseId") {
+                    winner.externalCaseUrl shouldEndWith "/cases/${winner.externalCaseId}"
+                }
             }
             withClue("DB OPEN discrepancy_case count") {
                 SuiteEnvironment.queries.countDiscrepancyCases(ctx.batchUuid, CaseStatus.OPEN.name) shouldBe 1
@@ -244,12 +312,13 @@ class ConcurrencyRaceTest {
 
     private suspend fun assertApprovalRaceOutcome(
         ctx: BatchContext,
-        approverId: String,
+        callerIds: List<String>,
         responses: List<ApiResponse<BatchDto>>,
     ) {
         val approvedResponses = responses.filter { it.status == HttpStatusCode.OK }
         val conflictResponses = responses.filter { it.status == HttpStatusCode.Conflict }
         val apiBatch = BatchesApiClient.getById(ctx.batchId).body()
+        val items = BatchesApiClient.listItems(ctx.batchId).body().items
         val dbBatch =
             withClue("DB snapshot must exist for batchKey='${ctx.batchKey}'") {
                 SuiteEnvironment.queries.findBatchSnapshot(ctx.batchKey).shouldNotBeNull()
@@ -268,23 +337,116 @@ class ConcurrencyRaceTest {
             conflictResponses.forAll { resp ->
                 assertProblem(resp, HttpStatusCode.Conflict.value, CODE_INVALID_BATCH_STATE)
             }
-            withClue("Winner response status") {
-                approvedResponses.first().body().status shouldBe BatchStatus.APPROVED
+            val winnerBatch = approvedResponses.singleOrNull()?.body()
+            withClue("Winner 200 batch response must be present") { winnerBatch.shouldNotBeNull() }
+            val expectedActor = winnerBatch?.approvedBy
+            if (winnerBatch != null) {
+                withClue("Winner response status") { winnerBatch.status shouldBe BatchStatus.APPROVED }
+                withClue("Winner approvedBy must match one of the racing callers") {
+                    winnerBatch.approvedBy.shouldNotBeNull() shouldBeIn callerIds
+                }
             }
-            withClue("API batch status") { apiBatch.status shouldBe BatchStatus.APPROVED }
-            withClue("API approvedBy") { apiBatch.approvedBy shouldBe approverId }
-            withClue("DB batch status") { dbBatch.status shouldBe BatchStatus.APPROVED.name }
-            withClue("DB approvedBy") { dbBatch.approvedBy shouldBe approverId }
+            assertApprovedBatchAndTotals(apiBatch, dbBatch, items, ctx.oracle, expectedActor)
             withClue("Audit log must contain exactly 1 BATCH_APPROVED entry") { approveAudits shouldHaveSize 1 }
-            withClue("BATCH_APPROVED fromStatus") {
-                approveAudits.first().fromStatus shouldBe BatchStatus.READY_FOR_APPROVAL.name
+            val auditRow = approveAudits.singleOrNull()
+            if (auditRow != null) {
+                withClue("BATCH_APPROVED fromStatus") {
+                    auditRow.fromStatus shouldBe BatchStatus.READY_FOR_APPROVAL.name
+                }
+                withClue("BATCH_APPROVED toStatus") {
+                    auditRow.toStatus shouldBe BatchStatus.APPROVED.name
+                }
+                withClue("BATCH_APPROVED actorId") { auditRow.actorId shouldBe expectedActor }
             }
-            withClue("BATCH_APPROVED toStatus") {
-                approveAudits.first().toStatus shouldBe BatchStatus.APPROVED.name
-            }
-            withClue("BATCH_APPROVED actorId") { approveAudits.first().actorId shouldBe approverId }
         }
     }
+
+    private suspend fun assertSameKeyApprovalRaceOutcome(
+        ctx: BatchContext,
+        approverId: String,
+        responses: List<ApiResponse<BatchDto>>,
+    ) {
+        val okResponses = responses.filter { it.status == HttpStatusCode.OK }
+        val apiBatch = BatchesApiClient.getById(ctx.batchId).body()
+        val items = BatchesApiClient.listItems(ctx.batchId).body().items
+        val dbBatch =
+            withClue("DB snapshot must exist for batchKey='${ctx.batchKey}'") {
+                SuiteEnvironment.queries.findBatchSnapshot(ctx.batchKey).shouldNotBeNull()
+            }
+        val approveAudits =
+            SuiteEnvironment.queries
+                .listAuditLogs(ctx.batchUuid)
+                .filter { it.eventType == AUDIT_BATCH_APPROVED }
+
+        assertSoftly {
+            withClue("Total responses received") { responses shouldHaveSize APPROVE_RACE_COUNT }
+            withClue("Expected all $APPROVE_RACE_COUNT same-key retries to return HTTP 200") {
+                okResponses shouldHaveSize APPROVE_RACE_COUNT
+            }
+            val firstBody = okResponses.firstOrNull()?.body()
+            withClue("First 200 replay body must be present") { firstBody.shouldNotBeNull() }
+            if (firstBody != null) {
+                withClue("First replay status") { firstBody.status shouldBe BatchStatus.APPROVED }
+                withClue("First replay approvedBy") { firstBody.approvedBy shouldBe approverId }
+                okResponses.forAll { resp ->
+                    withClue("Idempotent replay body must match first response") { resp.body() shouldBe firstBody }
+                }
+            }
+            assertApprovedBatchAndTotals(apiBatch, dbBatch, items, ctx.oracle, approverId)
+            withClue("Audit log must contain exactly 1 BATCH_APPROVED entry") { approveAudits shouldHaveSize 1 }
+            val auditRow = approveAudits.singleOrNull()
+            if (auditRow != null) {
+                withClue("BATCH_APPROVED fromStatus") {
+                    auditRow.fromStatus shouldBe BatchStatus.READY_FOR_APPROVAL.name
+                }
+                withClue("BATCH_APPROVED toStatus") {
+                    auditRow.toStatus shouldBe BatchStatus.APPROVED.name
+                }
+                withClue("BATCH_APPROVED actorId") { auditRow.actorId shouldBe approverId }
+            }
+        }
+    }
+
+    private fun assertApprovedBatchAndTotals(
+        apiBatch: BatchDto,
+        dbBatch: BatchDbSnapshot,
+        items: List<ItemDto>,
+        oracle: OracleBatchExpectation,
+        expectedApprover: String?,
+    ) {
+        withClue("API batch status") { apiBatch.status shouldBe BatchStatus.APPROVED }
+        withClue("API approvedBy") { apiBatch.approvedBy shouldBe expectedApprover }
+        withClue("DB batch status") { dbBatch.status shouldBe BatchStatus.APPROVED.name }
+        withClue("DB approvedBy") { dbBatch.approvedBy shouldBe expectedApprover }
+        apiBatch.grossCaptured.shouldEqualDecimalString(oracle.totals.grossCaptured, "API grossCaptured")
+        apiBatch.totalRefunds.shouldEqualDecimalString(oracle.totals.totalRefunds, "API totalRefunds")
+        apiBatch.totalChargebacks.shouldEqualDecimalString(oracle.totals.totalChargebacks, "API totalChargebacks")
+        apiBatch.processingFees.shouldEqualDecimalString(oracle.totals.processingFees, "API processingFees")
+        apiBatch.rollingReserve.shouldEqualDecimalString(oracle.totals.rollingReserve, "API rollingReserve")
+        apiBatch.netPayout.shouldEqualDecimalString(oracle.totals.netPayout, "API netPayout")
+        dbBatch.grossCaptured.shouldEqualDecimal(oracle.totals.grossCaptured, "DB grossCaptured")
+        dbBatch.totalRefunds.shouldEqualDecimal(oracle.totals.totalRefunds, "DB totalRefunds")
+        dbBatch.totalChargebacks.shouldEqualDecimal(oracle.totals.totalChargebacks, "DB totalChargebacks")
+        dbBatch.processingFees.shouldEqualDecimal(oracle.totals.processingFees, "DB processingFees")
+        dbBatch.rollingReserve.shouldEqualDecimal(oracle.totals.rollingReserve, "DB rollingReserve")
+        dbBatch.netPayout.shouldEqualDecimal(oracle.totals.netPayout, "DB netPayout")
+        withClue("API payoutDecision") { apiBatch.payoutDecision?.name shouldBe oracle.control.payoutDecision.name }
+        withClue("DB payoutDecision") { dbBatch.payoutDecision shouldBe oracle.control.payoutDecision.name }
+        assertItemsMatchOracle(items, oracle)
+    }
+
+    private suspend fun awaitCaseTrackerCallCount(
+        batchKey: String,
+        paymentRef: String,
+        expectedCount: Int,
+    ): Int =
+        awaitUntil(
+            description = "WireMock call count for batchKey='$batchKey', paymentRef='$paymentRef' == $expectedCount",
+            timeout = CALL_JOURNAL_TIMEOUT,
+            interval = CALL_JOURNAL_POLL_INTERVAL,
+            producer = { WireMockAdminClient.countCaseTrackerCalls(batchKey, paymentRef) },
+            predicate = { it == expectedCount },
+        )
 
     private suspend fun FixtureScope.prepareDiscrepantItem(): BatchItemContext {
         val merchant = createMerchant()
@@ -309,11 +471,12 @@ class ConcurrencyRaceTest {
         val batchId = db.id.toString()
         val items = BatchesApiClient.listItems(batchId, paymentRef = paymentRef).body().items
         items shouldHaveSize 1
+        val item = items.singleOrNull().shouldNotBeNull()
         return BatchItemContext(
             batchKey = batchKey,
             batchId = batchId,
             batchUuid = db.id,
-            itemId = items.first().id,
+            itemId = item.id,
             paymentRef = paymentRef,
         )
     }
@@ -323,24 +486,32 @@ class ConcurrencyRaceTest {
         val batchKey = SettlementDataFactory.uniqueToken("arace")
         val paymentRef = SettlementDataFactory.uniqueToken("pay-arace")
         val amount = SettlementDataFactory.defaultAmount(APPROVE_AMOUNT_UNITS, merchant.currency)
-        publishLedgerPosting(
+        val ledger =
             SettlementDataFactory.ledgerPostingMessage(
                 merchantId = merchant.id,
                 paymentRef = paymentRef,
                 currency = merchant.currency,
                 amount = amount,
-            ),
-        )
-        SuiteEnvironment.awaitLedgerAmount(paymentRef, amount)
-        publishClearing(
+            )
+        val clearing =
             SettlementDataFactory.acquirerClearingMessage(
                 merchantId = merchant.id,
                 batchKey = batchKey,
                 paymentRef = paymentRef,
                 currency = merchant.currency,
                 amount = amount,
-            ),
-        )
+            )
+        val oracle =
+            SettleFlowOracle.evaluate(
+                OracleScenarioInput(
+                    policy = SuiteEnvironment.defaultPolicy(merchant),
+                    acquirerEvents = listOf(clearing.toAcquirerLeg()),
+                    ledgerPostings = listOf(ledger.toLedgerLeg()),
+                ),
+            )
+        publishLedgerPosting(ledger)
+        SuiteEnvironment.awaitLedgerAmount(paymentRef, amount)
+        publishClearing(clearing)
         publishBatchClosed(
             SettlementDataFactory.acquirerBatchClosedMessage(
                 merchantId = merchant.id,
@@ -353,6 +524,7 @@ class ConcurrencyRaceTest {
             batchKey = batchKey,
             batchId = db.id.toString(),
             batchUuid = db.id,
+            oracle = oracle,
         )
     }
 
@@ -392,6 +564,7 @@ class ConcurrencyRaceTest {
         val batchKey: String,
         val batchId: String,
         val batchUuid: UUID,
+        val oracle: OracleBatchExpectation,
     )
 
     companion object {
@@ -399,6 +572,7 @@ class ConcurrencyRaceTest {
         private const val KAFKA_STORM_COUNT = 10
         private const val APPROVE_RACE_COUNT = 8
         private const val STORM_AMOUNT_UNITS = 250L
+        private const val SENTINEL_AMOUNT_UNITS = 10L
         private const val APPROVE_AMOUNT_UNITS = 100L
         private const val REASON_RACE_TEST = "CONCURRENT_DUPLICATE_CHECK"
         private const val CODE_DUPLICATE_CASE = "DUPLICATE_CASE"
@@ -406,5 +580,7 @@ class ConcurrencyRaceTest {
         private const val AUDIT_CASE_OPENED = "CASE_OPENED"
         private const val AUDIT_BATCH_APPROVED = "BATCH_APPROVED"
         private val EXTERNAL_CASE_ID_REGEX = Regex("^SF-[A-Z0-9]+$")
+        private val CALL_JOURNAL_TIMEOUT = 6.seconds
+        private val CALL_JOURNAL_POLL_INTERVAL = 100.milliseconds
     }
 }

@@ -14,6 +14,7 @@ import net.datafaker.Faker
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneOffset
 import java.util.Locale
 import java.util.Random
 import java.util.UUID
@@ -110,7 +111,7 @@ object SettlementDataFactory {
         merchantId: String,
         batchKey: String = uniqueToken("batch"),
         expectedEventCount: Int = 1,
-        settlementDate: LocalDate = LocalDate.now(),
+        settlementDate: LocalDate = LocalDate.now(ZoneOffset.UTC),
         status: String = AcquirerBatchClosedMessage.STATUS_SEALED,
     ): AcquirerBatchClosedMessage =
         AcquirerBatchClosedMessage(

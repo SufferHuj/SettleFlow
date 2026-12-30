@@ -1,5 +1,6 @@
 package io.github.sufferhuj.settleflow.suites.kafka
 
+import com.fasterxml.jackson.databind.JsonNode
 import io.github.sufferhuj.settleflow.core.step
 import io.github.sufferhuj.settleflow.models.AcquirerBatchClosedMessage
 import io.github.sufferhuj.settleflow.models.AcquirerClearingMessage
@@ -95,13 +96,30 @@ class KafkaMatchingAndDedupTest {
             val oracle = evaluateKafkaOracle(merchant, clearings, ledgers)
             assertBatchMatchesOracle(state.api, state.db, oracle)
             assertItemsMatchOracle(state.items, oracle)
-            val details = SuiteEnvironment.queries.findMismatchDetails(state.db.id, diffRef, EventType.CAPTURE.name)
-            withClue("JSONB delta for 1 JPY mismatch") {
-                details
-                    .shouldNotBeNull()
-                    .path("delta")
-                    .asText()
-                    .shouldEqualDecimalString(BigDecimal("1"), "JPY delta")
+            assertSoftly {
+                assertMismatchJsonb(state.db.id, matchRef, EventType.CAPTURE.name, "MATCHED JSONB for '$matchRef'") {
+                    it.isObject shouldBe true
+                    it.isEmpty shouldBe true
+                }
+                assertMismatchJsonb(
+                    state.db.id,
+                    diffRef,
+                    EventType.CAPTURE.name,
+                    "JSONB delta for 1 JPY mismatch '$diffRef'",
+                ) { details ->
+                    details
+                        .path("acquirerAmount")
+                        .asText()
+                        .shouldEqualDecimalString(BigDecimal("1001"), "JPY acquirerAmount", checkScale = false)
+                    details
+                        .path("ledgerAmount")
+                        .asText()
+                        .shouldEqualDecimalString(BigDecimal("1000"), "JPY ledgerAmount", checkScale = false)
+                    details
+                        .path("delta")
+                        .asText()
+                        .shouldEqualDecimalString(BigDecimal("1"), "JPY delta")
+                }
             }
         }
 
@@ -121,13 +139,16 @@ class KafkaMatchingAndDedupTest {
             val clearing = kafkaClearing(merchant, batchKey, ref, "100.00")
             step("Publish ledger posting and duplicate identical clearing events") {
                 publishLedgersAndAwait(listOf(ledger))
-                publishClearing(clearing)
-                publishClearing(clearing)
+                val firstMeta = publishClearing(clearing)
+                val secondMeta = publishClearing(clearing)
                 publishBatchClosed(kafkaBatchClosed(merchant, batchKey, expectedCount = 1))
                 SuiteEnvironment.awaitBatchStatus(batchKey, BatchStatus.READY_FOR_APPROVAL)
-            }
-            step("Publish sentinel clearing on isolated merchant to flush Kafka consumer offset") {
-                publishClearing(kafkaClearing(sentinelMerchant, sentinelBatchKey, sentinelRef, "10.00"))
+                val sentinelMeta =
+                    publishClearing(kafkaClearing(sentinelMerchant, sentinelBatchKey, sentinelRef, "10.00"))
+                withClue("Sentinel clearing must land on the same partition as duplicate clearings") {
+                    sentinelMeta.partition() shouldBe firstMeta.partition()
+                    sentinelMeta.partition() shouldBe secondMeta.partition()
+                }
                 SuiteEnvironment.awaitAcquirerEventCount(sentinelBatchKey, 1)
             }
             val state = loadBatchState(batchKey)
@@ -159,9 +180,13 @@ class KafkaMatchingAndDedupTest {
                 SuiteEnvironment.awaitLedgerAmount(ref, BigDecimal("125.50"))
             }
             step("Publish stale older ledger posting followed by sentinel watermark") {
-                publishLedgerPosting(kafkaLedger(merchant, ref, "50.00", updatedAt = baseTime.plusSeconds(5)))
+                val staleMeta =
+                    publishLedgerPosting(kafkaLedger(merchant, ref, "50.00", updatedAt = baseTime.plusSeconds(5)))
                 val sentinel = kafkaLedger(sentinelMerchant, sentinelRef, "77.00", updatedAt = baseTime.plusSeconds(25))
-                publishLedgerPosting(sentinel)
+                val sentinelMeta = publishLedgerPosting(sentinel)
+                withClue("Sentinel ledger posting must land on the same partition as stale posting") {
+                    sentinelMeta.partition() shouldBe staleMeta.partition()
+                }
                 SuiteEnvironment.awaitLedgerAmount(sentinelRef, BigDecimal("77.00"))
             }
             val currentLedger =
@@ -182,8 +207,12 @@ class KafkaMatchingAndDedupTest {
                 ),
             )
             SuiteEnvironment.awaitBatchStatus(batchKey, BatchStatus.READY_FOR_APPROVAL)
-            withClue("Reconciled item must match latest ledger amount 125.50") {
-                loadBatchState(batchKey).items.single().matchStatus shouldBe MatchStatus.MATCHED
+            val reconciledItems = loadBatchState(batchKey).items
+            assertSoftly {
+                withClue("Reconciled batch must contain exactly 1 item") { reconciledItems shouldHaveSize 1 }
+                withClue("Reconciled item must match latest ledger amount 125.50") {
+                    reconciledItems.singleOrNull()?.matchStatus shouldBe MatchStatus.MATCHED
+                }
             }
         }
 
@@ -226,27 +255,102 @@ class KafkaMatchingAndDedupTest {
         batchId: UUID,
         refs: FiveOutcomeRefs,
     ) {
-        val queries = SuiteEnvironment.queries
         val cap = EventType.CAPTURE.name
-        val plusJson = queries.findMismatchDetails(batchId, refs.amtPlusRef, cap).shouldNotBeNull()
-        val minusJson = queries.findMismatchDetails(batchId, refs.amtMinusRef, cap).shouldNotBeNull()
-        val wrongJson = queries.findMismatchDetails(batchId, refs.typeWrongRef, cap).shouldNotBeNull()
-        val revJson = queries.findMismatchDetails(batchId, refs.typeReversedRef, cap).shouldNotBeNull()
-        val acqJson = queries.findMismatchDetails(batchId, refs.acqOnlyRef, cap).shouldNotBeNull()
-        val ldgJson = queries.findMismatchDetails(batchId, refs.ledgerOnlyRef, EventType.REFUND.name).shouldNotBeNull()
         assertSoftly {
-            plusJson.path("delta").asText().shouldEqualDecimalString(BigDecimal("0.01"), "+0.01 USD delta")
-            minusJson.path("delta").asText().shouldEqualDecimalString(BigDecimal("-0.01"), "-0.01 USD delta")
-            withClue("TYPE_MISMATCH wrong posting type") {
+            assertMismatchJsonb(batchId, refs.matchRef, cap, "MATCHED empty JSONB for '${refs.matchRef}'") {
+                it.isObject shouldBe true
+                it.isEmpty shouldBe true
+            }
+            assertAmountMismatchJsonb(
+                batchId = batchId,
+                ref = refs.amtPlusRef,
+                acquirer = "100.01",
+                ledger = "100.00",
+                delta = "0.01",
+            )
+            assertAmountMismatchJsonb(
+                batchId = batchId,
+                ref = refs.amtMinusRef,
+                acquirer = "99.99",
+                ledger = "100.00",
+                delta = "-0.01",
+            )
+            assertMismatchJsonb(
+                batchId,
+                refs.typeWrongRef,
+                cap,
+                "TYPE_MISMATCH wrong posting type JSONB for '${refs.typeWrongRef}'",
+            ) { wrongJson ->
                 wrongJson.path("acquirerType").asText() shouldBe EventType.CAPTURE.name
                 wrongJson.path("ledgerType").asText() shouldBe EventType.REFUND.name
                 wrongJson.path("ledgerStatus").asText() shouldBe LedgerStatus.POSTED.name
             }
-            withClue("TYPE_MISMATCH REVERSED precedence") {
+            assertMismatchJsonb(
+                batchId,
+                refs.typeReversedRef,
+                cap,
+                "TYPE_MISMATCH REVERSED precedence JSONB for '${refs.typeReversedRef}'",
+            ) { revJson ->
                 revJson.path("ledgerStatus").asText() shouldBe LedgerStatus.REVERSED.name
             }
-            withClue("ACQUIRER_ONLY reason") { acqJson.path("reason").asText() shouldBe "MISSING_IN_LEDGER" }
-            withClue("LEDGER_ONLY reason") { ldgJson.path("reason").asText() shouldBe "MISSING_IN_ACQUIRER" }
+            assertMismatchJsonb(
+                batchId,
+                refs.acqOnlyRef,
+                cap,
+                "ACQUIRER_ONLY reason JSONB for '${refs.acqOnlyRef}'",
+            ) { acqJson ->
+                acqJson.path("reason").asText() shouldBe "MISSING_IN_LEDGER"
+            }
+            assertMismatchJsonb(
+                batchId,
+                refs.ledgerOnlyRef,
+                EventType.REFUND.name,
+                "LEDGER_ONLY reason JSONB for '${refs.ledgerOnlyRef}'",
+            ) { ldgJson ->
+                ldgJson.path("reason").asText() shouldBe "MISSING_IN_ACQUIRER"
+            }
+        }
+    }
+
+    private fun assertAmountMismatchJsonb(
+        batchId: UUID,
+        ref: String,
+        acquirer: String,
+        ledger: String,
+        delta: String,
+    ) {
+        assertMismatchJsonb(
+            batchId = batchId,
+            paymentRef = ref,
+            eventType = EventType.CAPTURE.name,
+            clue = "AMOUNT_MISMATCH $delta JSONB for '$ref'",
+        ) { json ->
+            json
+                .path("acquirerAmount")
+                .asText()
+                .shouldEqualDecimalString(BigDecimal(acquirer), "$delta acquirerAmount", checkScale = false)
+            json
+                .path("ledgerAmount")
+                .asText()
+                .shouldEqualDecimalString(BigDecimal(ledger), "$delta ledgerAmount", checkScale = false)
+            json.path("delta").asText().shouldEqualDecimalString(BigDecimal(delta), "$delta USD delta")
+        }
+    }
+
+    private fun assertMismatchJsonb(
+        batchId: UUID,
+        paymentRef: String,
+        eventType: String,
+        clue: String,
+        checks: (JsonNode) -> Unit,
+    ) {
+        withClue(clue) {
+            val json = SuiteEnvironment.queries.findMismatchDetails(batchId, paymentRef, eventType)
+            if (json == null) {
+                json.shouldNotBeNull()
+            } else {
+                checks(json)
+            }
         }
     }
 

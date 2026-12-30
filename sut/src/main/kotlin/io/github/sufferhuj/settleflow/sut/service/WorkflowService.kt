@@ -166,6 +166,7 @@ class WorkflowService(
         val requestHash = sha256("$batchId|$actorId|${role.name}")
 
         return db.inTransaction { conn ->
+            val (batch, merchant) = loadBatchAndMerchant(conn, batchId, forUpdate = true)
             val stored = IdempotencyRepository.find(conn, scope, idempotencyKey)
             if (stored != null) {
                 apiRequire(
@@ -177,7 +178,6 @@ class WorkflowService(
                 return@inTransaction JsonSupport.mapper.readValue(stored.responseBodyJson, BatchResponse::class.java)
             }
 
-            val (batch, merchant) = loadBatchAndMerchant(conn, batchId, forUpdate = true)
             apiRequire(
                 batch.status == BatchStatus.READY_FOR_APPROVAL,
                 HTTP_CONFLICT,

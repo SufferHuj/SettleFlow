@@ -75,7 +75,6 @@ class SmokeStandTest {
 
             step("Parse OpenAPI 3.0.3 specification and validate response contract") {
                 val parsed = OpenApiContractValidator(response.rawBody)
-                val cached = SuiteEnvironment.openApiValidator()
                 assertSoftly {
                     withClue("GET /openapi.yaml HTTP status") { response.status.value shouldBe HTTP_OK }
                     withClue("GET /openapi.yaml must declare OpenAPI 3.0.3") {
@@ -86,7 +85,6 @@ class SmokeStandTest {
                     }
                 }
                 parsed.assertResponseValid("GET", "/openapi.yaml", response)
-                cached.assertResponseValid("GET", "/openapi.yaml", response)
             }
         }
 
@@ -191,6 +189,17 @@ class SmokeStandTest {
                         "rolling_reserve_bps, payout_threshold, high_value_threshold) " +
                         "VALUES ('$probeId', 'qa-ro-$probeId', 'Probe', 'USD', 100, 0, 0, 0, 0)",
                 )
+            step("Verify connected PostgreSQL role matches RO user without merchant INSERT privilege") {
+                val roleInfo = SuiteEnvironment.queries.readRoleSecurityInfo()
+                assertSoftly {
+                    withClue("Connected PostgreSQL current_user must match configured RO user") {
+                        roleInfo.currentUser shouldBe SuiteEnvironment.env.postgresRoUser
+                    }
+                    withClue("Connected PostgreSQL role '${roleInfo.currentUser}' must not have INSERT on merchant") {
+                        roleInfo.canInsertMerchant shouldBe false
+                    }
+                }
+            }
             step("Execute mutating DDL/DML bypassing lexical guard against live read-only pool") {
                 mutatingStatements.forAll { sql ->
                     val ex =

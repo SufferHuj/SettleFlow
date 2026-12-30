@@ -37,6 +37,20 @@ data class AuditLogRow(
     val details: JsonNode,
 )
 
+data class DiscrepancyCaseDbRow(
+    val id: UUID,
+    val itemId: UUID,
+    val reasonCode: String,
+    val status: String,
+    val externalCaseId: String,
+    val externalCaseUrl: String,
+)
+
+data class RoleSecurityInfo(
+    val currentUser: String,
+    val canInsertMerchant: Boolean,
+)
+
 class SettlementQueries(
     private val db: ReadOnlyDatabase,
 ) {
@@ -162,6 +176,37 @@ class SettlementQueries(
                 }
         }
 
+    fun listDiscrepancyCases(batchId: UUID): List<DiscrepancyCaseDbRow> =
+        db.read { dsl ->
+            dsl
+                .selectFrom(DISCREPANCY_CASE)
+                .where(DISCREPANCY_CASE.BATCH_ID.eq(batchId))
+                .orderBy(DISCREPANCY_CASE.CREATED_AT.asc(), DISCREPANCY_CASE.ID.asc())
+                .fetch { row ->
+                    DiscrepancyCaseDbRow(
+                        id = row.id,
+                        itemId = row.itemId,
+                        reasonCode = row.reasonCode,
+                        status = row.status,
+                        externalCaseId = row.externalCaseId,
+                        externalCaseUrl = row.externalCaseUrl,
+                    )
+                }
+        }
+
+    fun readRoleSecurityInfo(): RoleSecurityInfo =
+        db.read { dsl ->
+            ReadOnlySqlGuard.validate(ROLE_SECURITY_SQL)
+            val record =
+                checkNotNull(dsl.fetchOne(ROLE_SECURITY_SQL)) {
+                    "PostgreSQL role security probe returned no rows"
+                }
+            RoleSecurityInfo(
+                currentUser = record.get(0, String::class.java).orEmpty(),
+                canInsertMerchant = record.get(1, Boolean::class.javaObjectType) ?: false,
+            )
+        }
+
     fun countBatchesByMerchant(merchantId: UUID): Int =
         db.read { dsl ->
             dsl
@@ -180,5 +225,7 @@ class SettlementQueries(
 
     companion object {
         private const val DEFAULT_AUDIT_LIMIT = 100
+        private const val ROLE_SECURITY_SQL =
+            "SELECT current_user, has_table_privilege(current_user, 'merchant', 'INSERT')"
     }
 }

@@ -138,9 +138,9 @@ internal suspend fun FixtureScope.seedMatchedBatch(
         publishLedgersAndAwait(ledgerPostings)
         publishClearingsAndAwait(batchKey, clearingEvents)
         val settlementDate =
-            clearingEvents
-                .first()
-                .occurredAt
+            withClue("clearingEvents must not be empty for batchKey='$batchKey'") {
+                clearingEvents.firstOrNull().shouldNotBeNull()
+            }.occurredAt
                 .atOffset(ZoneOffset.UTC)
                 .toLocalDate()
         publishBatchClosed(

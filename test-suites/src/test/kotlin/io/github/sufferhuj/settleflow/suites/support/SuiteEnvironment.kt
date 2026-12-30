@@ -54,12 +54,10 @@ object SuiteEnvironment {
         OpenApiContractValidator.fromService { HealthApiClient.openApiYaml().rawBody }
 
     fun runE2eTest(
-        layer: String? = null,
+        layer: String,
         block: suspend FixtureScope.() -> Unit,
     ) {
-        if (layer != null) {
-            AllureTestLabels.layer(layer)
-        }
+        AllureTestLabels.layer(layer)
         runBlocking(captureAllureContext()) {
             withFixture {
                 block()

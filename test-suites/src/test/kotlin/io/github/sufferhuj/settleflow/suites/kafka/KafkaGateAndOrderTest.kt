@@ -16,7 +16,7 @@ import io.github.sufferhuj.settleflow.suites.support.SuiteEnvironment
 import io.github.sufferhuj.settleflow.testdata.SettlementDataFactory
 import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
-import io.kotest.matchers.collections.shouldNotBeEmpty
+import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.qameta.allure.Description
@@ -45,11 +45,9 @@ class KafkaGateAndOrderTest {
             val refOne = SettlementDataFactory.uniqueToken("ooo-p1")
             val refTwo = SettlementDataFactory.uniqueToken("ooo-p2")
             val ledgers = listOf(kafkaLedger(merchant, refOne, "100.00"), kafkaLedger(merchant, refTwo, "50.00"))
-            val clearings =
-                listOf(
-                    kafkaClearing(merchant, batchKey, refOne, "100.00"),
-                    kafkaClearing(merchant, batchKey, refTwo, "50.00"),
-                )
+            val clearingOne = kafkaClearing(merchant, batchKey, refOne, "100.00")
+            val clearingTwo = kafkaClearing(merchant, batchKey, refTwo, "50.00")
+            val clearings = listOf(clearingOne, clearingTwo)
             val earlyGate =
                 step("Publish SEALED BatchClosed before any clearing events") {
                     publishBatchClosed(kafkaBatchClosed(merchant, batchKey, expectedCount = 2))
@@ -61,7 +59,7 @@ class KafkaGateAndOrderTest {
             }
             step("Publish ledger postings and first clearing event (still incomplete)") {
                 publishLedgersAndAwait(ledgers)
-                publishClearing(clearings.first())
+                publishClearing(clearingOne)
                 SuiteEnvironment.awaitAcquirerEventCount(batchKey, 1)
                 val partial =
                     SuiteEnvironment.awaitBatchSnapshot(
@@ -75,7 +73,7 @@ class KafkaGateAndOrderTest {
             }
             val state =
                 step("Publish final clearing event and verify reconciliation completes") {
-                    publishClearing(clearings.last())
+                    publishClearing(clearingTwo)
                     SuiteEnvironment.awaitBatchStatus(batchKey, BatchStatus.READY_FOR_APPROVAL)
                     loadBatchState(batchKey)
                 }
@@ -114,7 +112,21 @@ class KafkaGateAndOrderTest {
                 withClue("GATE_FAILED receivedEventCount") { failed.receivedEventCount shouldBe 1 }
                 val logs = SuiteEnvironment.queries.listAuditLogs(failed.id)
                 val gateAudit = logs.filter { it.eventType == GATE_FAILED_EVENT }
-                withClue("GATE_CHECK_FAILED audit log must exist") { gateAudit.shouldNotBeEmpty() }
+                withClue("Expected exactly 1 GATE_CHECK_FAILED audit log") { gateAudit shouldHaveSize 1 }
+                val gateRow = gateAudit.singleOrNull()
+                if (gateRow != null) {
+                    withClue("GATE_CHECK_FAILED fromStatus") {
+                        gateRow.fromStatus shouldBe BatchStatus.INGESTING.name
+                    }
+                    withClue("GATE_CHECK_FAILED toStatus") {
+                        gateRow.toStatus shouldBe BatchStatus.GATE_FAILED.name
+                    }
+                    withClue("GATE_CHECK_FAILED signal") {
+                        gateRow.details.path("signal").asText() shouldBe AcquirerBatchClosedMessage.STATUS_SEALED
+                    }
+                    withClue("GATE_CHECK_FAILED expected") { gateRow.details.path("expected").asInt() shouldBe 2 }
+                    withClue("GATE_CHECK_FAILED received") { gateRow.details.path("received").asInt() shouldBe 1 }
+                }
             }
             val recovered =
                 step("Recover with valid SEALED matching exact count 1") {
@@ -159,13 +171,26 @@ class KafkaGateAndOrderTest {
                     .listAuditLogs(failed.id)
                     .filter { it.eventType == GATE_FAILED_EVENT }
             assertSoftly {
-                withClue("Expected GATE_CHECK_FAILED audit log for ABORTED signal") { gateLogs.shouldNotBeEmpty() }
-                withClue("Audit log signal detail") {
-                    gateLogs
-                        .last()
-                        .details
-                        .path("signal")
-                        .asText() shouldBe AcquirerBatchClosedMessage.STATUS_ABORTED
+                withClue("Expected exactly 1 GATE_CHECK_FAILED audit log for ABORTED signal") {
+                    gateLogs shouldHaveSize 1
+                }
+                val gateRow = gateLogs.singleOrNull()
+                if (gateRow != null) {
+                    withClue("ABORTED GATE_CHECK_FAILED fromStatus") {
+                        gateRow.fromStatus shouldBe BatchStatus.INGESTING.name
+                    }
+                    withClue("ABORTED GATE_CHECK_FAILED toStatus") {
+                        gateRow.toStatus shouldBe BatchStatus.GATE_FAILED.name
+                    }
+                    withClue("Audit log signal detail") {
+                        gateRow.details.path("signal").asText() shouldBe AcquirerBatchClosedMessage.STATUS_ABORTED
+                    }
+                    withClue("Audit log expected count detail") {
+                        gateRow.details.path("expected").asInt() shouldBe 1
+                    }
+                    withClue("Audit log received count detail") {
+                        gateRow.details.path("received").asInt() shouldBe 1
+                    }
                 }
             }
             val recovered =

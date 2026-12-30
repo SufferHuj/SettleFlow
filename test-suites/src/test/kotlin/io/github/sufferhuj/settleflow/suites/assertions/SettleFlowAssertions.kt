@@ -3,6 +3,7 @@ package io.github.sufferhuj.settleflow.suites.assertions
 import io.github.sufferhuj.settleflow.core.ApiResponse
 import io.github.sufferhuj.settleflow.database.BatchDbSnapshot
 import io.github.sufferhuj.settleflow.models.BatchDto
+import io.github.sufferhuj.settleflow.models.Currency
 import io.github.sufferhuj.settleflow.models.ErrorDto
 import io.github.sufferhuj.settleflow.models.ItemDto
 import io.github.sufferhuj.settleflow.oracle.MatchedItemExpectation
@@ -11,6 +12,8 @@ import io.github.sufferhuj.settleflow.oracle.TotalsExpectation
 import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.inspectors.forAll
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -21,6 +24,7 @@ import org.apache.poi.ss.usermodel.Sheet
 import org.apache.poi.xssf.usermodel.XSSFWorkbook
 import java.io.ByteArrayInputStream
 import java.math.BigDecimal
+import java.time.LocalDate
 
 private val EXPECTED_XLSX_ITEM_HEADERS =
     listOf("paymentRef", "eventType", "matchStatus", "effectiveAmount", "includedInTotals")
@@ -53,7 +57,8 @@ private data class XlsxItemRow(
     val eventType: String,
     val matchStatus: String,
     val effectiveAmount: String,
-    val includedInTotals: Boolean,
+    val includedInTotals: Boolean?,
+    val includedInTotalsRaw: String,
 )
 
 fun BigDecimal.shouldEqualDecimal(
@@ -68,12 +73,21 @@ fun BigDecimal.shouldEqualDecimal(
 fun String.shouldEqualDecimalString(
     expected: BigDecimal,
     label: String,
+    checkScale: Boolean = true,
 ) {
     val parsed =
         withClue("$label: '$this' must be a valid decimal string") {
             this.toBigDecimalOrNull().shouldNotBeNull()
         }
     parsed.shouldEqualDecimal(expected, label)
+    if (checkScale) {
+        withClue(
+            "$label scale: expected '${expected.toPlainString()}' (scale ${expected.scale()}) " +
+                "but got '$this' (scale ${parsed.scale()})",
+        ) {
+            parsed.scale() shouldBe expected.scale()
+        }
+    }
 }
 
 fun assertProblem(
@@ -147,9 +161,10 @@ fun assertXlsxMatchesOracle(
     bytes: ByteArray,
     batchKey: String,
     oracle: OracleBatchExpectation,
+    expectedCurrency: Currency? = null,
 ) {
     withClue("XLSX payload must not be empty for batchKey='$batchKey'") {
-        bytes.isNotEmpty() shouldBe true
+        bytes.shouldNotBeEmpty()
     }
     XSSFWorkbook(ByteArrayInputStream(bytes)).use { workbook ->
         val summarySheet =
@@ -160,7 +175,7 @@ fun assertXlsxMatchesOracle(
             withClue("XLSX must contain 'Items' sheet") {
                 workbook.getSheet("Items").shouldNotBeNull()
             }
-        assertXlsxSummary(summarySheet, batchKey, oracle)
+        assertXlsxSummary(summarySheet, batchKey, oracle, expectedCurrency)
         assertXlsxItems(itemsSheet, oracle.items)
     }
 }
@@ -169,6 +184,8 @@ fun assertCsvMatchesOracle(
     csv: String,
     batchKey: String,
     oracle: OracleBatchExpectation,
+    expectedCurrency: Currency? = null,
+    expectedSettlementDate: LocalDate? = null,
 ) {
     val lines =
         csv
@@ -176,23 +193,33 @@ fun assertCsvMatchesOracle(
             .map(String::trimEnd)
             .filter(String::isNotBlank)
             .toList()
+    withClue("CSV must contain header + 1 summary row, got ${lines.size} line(s)") {
+        lines.size shouldBe 2
+    }
+    val columns = lines[1].split(',')
+    withClue("CSV row column count; row='${lines[1]}'") {
+        columns.size shouldBe CSV_COLUMN_COUNT
+    }
     assertSoftly {
-        withClue("CSV must contain header + 1 summary row, got ${lines.size} line(s)") {
-            lines.size shouldBe 2
-        }
         withClue("CSV header mismatch") {
-            lines.firstOrNull() shouldBe EXPECTED_CSV_HEADER
-        }
-        val columns = lines.getOrNull(1)?.split(',').shouldNotBeNull()
-        withClue("CSV row column count") {
-            columns.size shouldBe CSV_COLUMN_COUNT
+            lines[0] shouldBe EXPECTED_CSV_HEADER
         }
         withClue("CSV batch_key") { columns[CSV_COL_BATCH_KEY] shouldBe batchKey }
-        withClue("CSV settlement_date must not be blank") {
-            columns[CSV_COL_SETTLEMENT_DATE].shouldNotBeBlank()
+        if (expectedSettlementDate != null) {
+            withClue("CSV settlement_date") {
+                columns[CSV_COL_SETTLEMENT_DATE] shouldBe expectedSettlementDate.toString()
+            }
+        } else {
+            withClue("CSV settlement_date must not be blank") {
+                columns[CSV_COL_SETTLEMENT_DATE].shouldNotBeBlank()
+            }
         }
-        withClue("CSV currency must not be blank") {
-            columns[CSV_COL_CURRENCY].shouldNotBeBlank()
+        if (expectedCurrency != null) {
+            withClue("CSV currency") { columns[CSV_COL_CURRENCY] shouldBe expectedCurrency.name }
+        } else {
+            withClue("CSV currency must not be blank") {
+                columns[CSV_COL_CURRENCY].shouldNotBeBlank()
+            }
         }
         withClue("CSV status") { columns[CSV_COL_STATUS] shouldBe oracle.expectedBatchStatus.name }
         assertCsvTotals(columns, oracle.totals)
@@ -250,7 +277,8 @@ private fun assertSingleItemMatches(
         withClue("$label effectiveAmount must be null") { actual.effectiveAmount.shouldBeNull() }
     } else {
         val raw = withClue("$label effectiveAmount must not be null") { actual.effectiveAmount.shouldNotBeNull() }
-        raw.shouldEqualDecimalString(expectedAmount, "$label effectiveAmount")
+        // API ItemResponse.effectiveAmount calls stripTrailingZeros().toPlainString() in EventAndItemRepository
+        raw.shouldEqualDecimalString(expectedAmount, "$label effectiveAmount", checkScale = false)
     }
 }
 
@@ -258,15 +286,27 @@ private fun assertXlsxSummary(
     sheet: Sheet,
     batchKey: String,
     oracle: OracleBatchExpectation,
+    expectedCurrency: Currency?,
 ) {
-    val summary =
+    val entries =
         (0..sheet.lastRowNum)
             .mapNotNull { idx -> sheet.getRow(idx) }
-            .associate { row ->
-                readCellAsString(row.getCell(0)) to readCellAsString(row.getCell(1))
-            }
+            .map { row -> readCellAsString(row.getCell(0)) to readCellAsString(row.getCell(1)) }
+    val duplicateKeys =
+        entries
+            .groupingBy { it.first }
+            .eachCount()
+            .filterValues { it > 1 }
+            .keys
+    withClue("XLSX Summary contains duplicate key(s): $duplicateKeys") {
+        duplicateKeys.shouldBeEmpty()
+    }
+    val summary = entries.toMap()
     assertSoftly {
         withClue("XLSX Summary batchKey") { summary["batchKey"] shouldBe batchKey }
+        if (expectedCurrency != null) {
+            withClue("XLSX Summary currency") { summary["currency"] shouldBe expectedCurrency.name }
+        }
         withClue("XLSX Summary status") { summary["status"] shouldBe oracle.expectedBatchStatus.name }
         withClue("XLSX Summary payoutDecision") {
             summary["payoutDecision"] shouldBe oracle.control.payoutDecision.name
@@ -299,12 +339,14 @@ private fun assertXlsxItems(
         (1..sheet.lastRowNum)
             .mapNotNull { idx -> sheet.getRow(idx) }
             .map { row ->
+                val includedCell = row.getCell(XLSX_COL_INCLUDED)
                 XlsxItemRow(
                     paymentRef = readCellAsString(row.getCell(XLSX_COL_PAYMENT_REF)),
                     eventType = readCellAsString(row.getCell(XLSX_COL_EVENT_TYPE)),
                     matchStatus = readCellAsString(row.getCell(XLSX_COL_MATCH_STATUS)),
                     effectiveAmount = readCellAsString(row.getCell(XLSX_COL_EFFECTIVE_AMOUNT)),
-                    includedInTotals = readCellAsBoolean(row.getCell(XLSX_COL_INCLUDED)),
+                    includedInTotals = readCellAsBoolean(includedCell),
+                    includedInTotalsRaw = readCellAsString(includedCell),
                 )
             }
     val rowsByKey = rows.associateBy { row -> row.paymentRef to row.eventType }
@@ -326,7 +368,10 @@ private fun assertSingleXlsxItemMatches(
     label: String,
 ) {
     withClue("XLSX $label matchStatus") { actual.matchStatus shouldBe expected.matchStatus.name }
-    withClue("XLSX $label includedInTotals") { actual.includedInTotals shouldBe expected.includedInTotals }
+    withClue("XLSX $label includedInTotals must be valid boolean, got '${actual.includedInTotalsRaw}'") {
+        val parsed = actual.includedInTotals.shouldNotBeNull()
+        parsed shouldBe expected.includedInTotals
+    }
     val expectedAmount = expected.effectiveAmount
     if (expectedAmount == null) {
         withClue("XLSX $label effectiveAmount must be empty") { actual.effectiveAmount shouldBe "" }
@@ -344,12 +389,9 @@ private fun readCellAsString(cell: Cell?): String =
         else -> cell.toString()
     }
 
-private fun readCellAsBoolean(cell: Cell?): Boolean =
+private fun readCellAsBoolean(cell: Cell?): Boolean? =
     when (cell?.cellType) {
         CellType.BOOLEAN -> cell.booleanCellValue
-        CellType.STRING -> cell.stringCellValue.toBooleanStrict()
-        else ->
-            throw AssertionError(
-                "Expected boolean cell for XLSX includedInTotals column, got ${cell?.cellType}",
-            )
+        CellType.STRING -> cell.stringCellValue.toBooleanStrictOrNull()
+        else -> null
     }

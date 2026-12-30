@@ -9,6 +9,8 @@ import io.github.sufferhuj.settleflow.messaging.awaitUntil
 import io.github.sufferhuj.settleflow.models.AcquirerBatchClosedMessage
 import io.github.sufferhuj.settleflow.models.ActorRole
 import io.github.sufferhuj.settleflow.models.BatchStatus
+import io.github.sufferhuj.settleflow.models.ItemDto
+import io.github.sufferhuj.settleflow.models.ResolutionAction
 import io.github.sufferhuj.settleflow.suites.allure.Epics
 import io.github.sufferhuj.settleflow.suites.allure.Features
 import io.github.sufferhuj.settleflow.suites.allure.Layers
@@ -16,6 +18,7 @@ import io.github.sufferhuj.settleflow.suites.allure.Owners
 import io.github.sufferhuj.settleflow.suites.allure.Stories
 import io.github.sufferhuj.settleflow.suites.allure.SuiteTags
 import io.github.sufferhuj.settleflow.suites.allure.descriptions.KafkaDescriptions
+import io.github.sufferhuj.settleflow.suites.assertions.assertProblem
 import io.github.sufferhuj.settleflow.suites.assertions.shouldEqualDecimal
 import io.github.sufferhuj.settleflow.suites.assertions.shouldEqualDecimalString
 import io.github.sufferhuj.settleflow.suites.support.SuiteEnvironment
@@ -23,8 +26,10 @@ import io.github.sufferhuj.settleflow.testdata.SettlementDataFactory
 import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldContainAll
+import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.ktor.http.HttpStatusCode
 import io.qameta.allure.Description
 import io.qameta.allure.Epic
 import io.qameta.allure.Feature
@@ -57,6 +62,10 @@ class KafkaImmutabilityTest {
             val clearings = listOf(kafkaClearing(merchant, batchKey, ref, "100.00"))
             val ready = seedMatchedBatch(merchant, batchKey, ledgers, clearings, BatchStatus.READY_FOR_APPROVAL)
             val settledDb = approveAndSettleBatch(ready.db.id, batchKey)
+            val settledItems =
+                BatchesApiClient.listItems(settledDb.id.toString(), pageSize = ITEM_LIST_PAGE_SIZE).body().items
+            settledItems shouldHaveSize 1
+            val settledItemId = settledItems.singleOrNull().shouldNotBeNull().id
             step("Publish late clearing, ABORTED batch-closed, and ledger update for SETTLED batch") {
                 publishClearing(kafkaClearing(merchant, batchKey, lateRef, "999.00"))
                 publishBatchClosed(
@@ -70,9 +79,62 @@ class KafkaImmutabilityTest {
                 publishLedgerPosting(kafkaLedger(merchant, ref, "555.00", updatedAt = Instant.now().plusSeconds(60)))
             }
             val auditLogs = awaitIgnoredAuditEvents(settledDb.id)
-            assertBatchUnchanged(batchKey, settledDb)
+            assertApiMutationsRejectedOnSettled(settledDb.id.toString(), settledItemId)
+            assertBatchUnchanged(batchKey, settledDb, settledItems)
             assertAuditDetails(auditLogs, lateRef, ref)
         }
+
+    private suspend fun assertApiMutationsRejectedOnSettled(
+        batchId: String,
+        itemId: String,
+    ) = step("Verify API mutations against SETTLED batch return 409 INVALID_BATCH_STATE") {
+        val caseResp =
+            WorkflowApiClient.openCase(
+                batchId = batchId,
+                itemId = itemId,
+                actorId = ANALYST,
+                request = SettlementDataFactory.createCaseRequest("LATE_CASE_ON_SETTLED"),
+                expectedStatus = null,
+            )
+        val resolveResp =
+            WorkflowApiClient.resolveItem(
+                batchId = batchId,
+                itemId = itemId,
+                actorId = ANALYST,
+                role = ActorRole.FINANCE_ANALYST,
+                request = SettlementDataFactory.resolveItemRequest(ResolutionAction.WRITE_OFF),
+                expectedStatus = null,
+            )
+        val approveResp =
+            WorkflowApiClient.approveBatch(
+                batchId = batchId,
+                actorId = APPROVER,
+                role = ActorRole.FINANCE_APPROVER,
+                idempotencyKey = SettlementDataFactory.idempotencyKey("apr-settled"),
+                expectedStatus = null,
+            )
+        val settleResp =
+            WorkflowApiClient.settleBatch(
+                batchId = batchId,
+                actorId = APPROVER,
+                role = ActorRole.FINANCE_APPROVER,
+                expectedStatus = null,
+            )
+        assertSoftly {
+            withClue("POST /cases on SETTLED batch") {
+                assertProblem(caseResp, HttpStatusCode.Conflict.value, CODE_INVALID_BATCH_STATE)
+            }
+            withClue("POST /resolve on SETTLED batch") {
+                assertProblem(resolveResp, HttpStatusCode.Conflict.value, CODE_INVALID_BATCH_STATE)
+            }
+            withClue("POST /approve on SETTLED batch") {
+                assertProblem(approveResp, HttpStatusCode.Conflict.value, CODE_INVALID_BATCH_STATE)
+            }
+            withClue("POST /settle on SETTLED batch") {
+                assertProblem(settleResp, HttpStatusCode.Conflict.value, CODE_INVALID_BATCH_STATE)
+            }
+        }
+    }
 
     private suspend fun approveAndSettleBatch(
         batchId: UUID,
@@ -109,27 +171,50 @@ class KafkaImmutabilityTest {
     private suspend fun assertBatchUnchanged(
         batchKey: String,
         settled: BatchDbSnapshot,
+        expectedItems: List<ItemDto>,
     ) {
         val afterDb =
             withClue("Expected settlement_batch snapshot for '$batchKey'") {
                 SuiteEnvironment.queries.findBatchSnapshot(batchKey).shouldNotBeNull()
             }
         val afterApi = BatchesApiClient.getById(settled.id.toString()).body()
+        val afterItems = BatchesApiClient.listItems(settled.id.toString(), pageSize = ITEM_LIST_PAGE_SIZE).body().items
+        val acquirerEventCount = SuiteEnvironment.queries.countAcquirerEvents(batchKey)
         assertSoftly {
+            withClue("DB acquirer_event count unchanged") { acquirerEventCount shouldBe 1 }
+            withClue("reconciliation_item list unchanged") { afterItems shouldBe expectedItems }
             withClue("DB status remains SETTLED") { afterDb.status shouldBe BatchStatus.SETTLED.name }
             withClue("API status remains SETTLED") { afterApi.status shouldBe BatchStatus.SETTLED }
             withClue("DB expectedEventCount unchanged") {
                 afterDb.expectedEventCount shouldBe settled.expectedEventCount
             }
+            withClue("API expectedEventCount unchanged") {
+                afterApi.expectedEventCount shouldBe settled.expectedEventCount
+            }
             withClue("DB receivedEventCount unchanged") {
                 afterDb.receivedEventCount shouldBe settled.receivedEventCount
             }
+            withClue("API receivedEventCount unchanged") {
+                afterApi.receivedEventCount shouldBe settled.receivedEventCount
+            }
+            withClue("DB payoutDecision unchanged") { afterDb.payoutDecision shouldBe settled.payoutDecision }
+            withClue("API payoutDecision unchanged") { afterApi.payoutDecision?.name shouldBe settled.payoutDecision }
             afterDb.grossCaptured.shouldEqualDecimal(settled.grossCaptured, "DB grossCaptured unchanged")
+            afterDb.totalRefunds.shouldEqualDecimal(settled.totalRefunds, "DB totalRefunds unchanged")
+            afterDb.totalChargebacks.shouldEqualDecimal(settled.totalChargebacks, "DB totalChargebacks unchanged")
             afterDb.processingFees.shouldEqualDecimal(settled.processingFees, "DB processingFees unchanged")
             afterDb.rollingReserve.shouldEqualDecimal(settled.rollingReserve, "DB rollingReserve unchanged")
             afterDb.netPayout.shouldEqualDecimal(settled.netPayout, "DB netPayout unchanged")
-            afterApi.grossCaptured.shouldEqualDecimalString(settled.grossCaptured, "API grossCaptured unchanged")
-            afterApi.netPayout.shouldEqualDecimalString(settled.netPayout, "API netPayout unchanged")
+            listOf(
+                Triple("grossCaptured", afterApi.grossCaptured, settled.grossCaptured),
+                Triple("totalRefunds", afterApi.totalRefunds, settled.totalRefunds),
+                Triple("totalChargebacks", afterApi.totalChargebacks, settled.totalChargebacks),
+                Triple("processingFees", afterApi.processingFees, settled.processingFees),
+                Triple("rollingReserve", afterApi.rollingReserve, settled.rollingReserve),
+                Triple("netPayout", afterApi.netPayout, settled.netPayout),
+            ).forEach { (label, actual, expected) ->
+                actual.shouldEqualDecimalString(expected, "API $label unchanged", checkScale = false)
+            }
         }
     }
 
@@ -152,33 +237,47 @@ class KafkaImmutabilityTest {
                 byType.keys shouldContainAll requiredEvents
             }
             withClue("Acquirer ignored audit row") {
-                val row = byType[EVENT_ACQUIRER_IGNORED]?.single().shouldNotBeNull()
-                row.fromStatus shouldBe BatchStatus.SETTLED.name
-                row.toStatus shouldBe BatchStatus.SETTLED.name
-                row.details.path("paymentRef").asText() shouldBe lateRef
+                val rows = byType[EVENT_ACQUIRER_IGNORED].orEmpty()
+                rows shouldHaveSize 1
+                val row = rows.singleOrNull()
+                if (row != null) {
+                    row.fromStatus shouldBe BatchStatus.SETTLED.name
+                    row.toStatus shouldBe BatchStatus.SETTLED.name
+                    row.details.path("paymentRef").asText() shouldBe lateRef
+                }
             }
             withClue("BatchClosed ignored audit row") {
-                val row = byType[EVENT_BATCH_CLOSED_IGNORED]?.single().shouldNotBeNull()
-                row.fromStatus shouldBe BatchStatus.SETTLED.name
-                row.toStatus shouldBe BatchStatus.SETTLED.name
-                row.details.path("status").asText() shouldBe AcquirerBatchClosedMessage.STATUS_ABORTED
-                row.details.path("expectedEventCount").asInt() shouldBe 99
+                val rows = byType[EVENT_BATCH_CLOSED_IGNORED].orEmpty()
+                rows shouldHaveSize 1
+                val row = rows.singleOrNull()
+                if (row != null) {
+                    row.fromStatus shouldBe BatchStatus.SETTLED.name
+                    row.toStatus shouldBe BatchStatus.SETTLED.name
+                    row.details.path("status").asText() shouldBe AcquirerBatchClosedMessage.STATUS_ABORTED
+                    row.details.path("expectedEventCount").asInt() shouldBe 99
+                }
             }
             withClue("Ledger ignored audit row") {
-                val row = byType[EVENT_LEDGER_IGNORED]?.single().shouldNotBeNull()
-                row.fromStatus shouldBe BatchStatus.SETTLED.name
-                row.toStatus shouldBe BatchStatus.SETTLED.name
-                row.details.path("paymentRef").asText() shouldBe ledgerRef
-                row.details
-                    .path("amount")
-                    .asText()
-                    .shouldEqualDecimalString(BigDecimal("555.00"), "audit ledger amount")
+                val rows = byType[EVENT_LEDGER_IGNORED].orEmpty()
+                rows shouldHaveSize 1
+                val row = rows.singleOrNull()
+                if (row != null) {
+                    row.fromStatus shouldBe BatchStatus.SETTLED.name
+                    row.toStatus shouldBe BatchStatus.SETTLED.name
+                    row.details.path("paymentRef").asText() shouldBe ledgerRef
+                    row.details
+                        .path("amount")
+                        .asText()
+                        .shouldEqualDecimalString(BigDecimal("555.00"), "audit ledger amount")
+                }
             }
         }
     }
 
     private companion object {
+        private const val ANALYST = "analyst-imm"
         private const val APPROVER = "approver-imm"
+        private const val CODE_INVALID_BATCH_STATE = "INVALID_BATCH_STATE"
         private const val EVENT_ACQUIRER_IGNORED = "ACQUIRER_EVENT_IGNORED_SETTLED"
         private const val EVENT_BATCH_CLOSED_IGNORED = "BATCH_CLOSED_IGNORED_SETTLED"
         private const val EVENT_LEDGER_IGNORED = "LEDGER_UPDATE_IGNORED_SETTLED"

@@ -176,6 +176,47 @@ class SettlementOracleParityTest {
 
     @Test
     @Story(Stories.FEE_RESERVE_PAYOUT)
+    @Severity(SeverityLevel.NORMAL)
+    @Description(SettlementDescriptions.PAYOUT_DECISIONS)
+    fun `carries forward payout when netPayout is exactly zero`() =
+        SuiteEnvironment.runE2eTest(layer = Layers.SETTLEMENT) {
+            val merchant =
+                createMerchant(
+                    SettlementDataFactory.merchantRequest(
+                        currency = Currency.USD,
+                        interchangeBps = 0,
+                        fixedFeeMinor = 0,
+                        rollingReserveBps = 0,
+                        payoutThreshold = "10.00",
+                        highValueThreshold = "500.00",
+                    ),
+                )
+            val batchKey = SettlementDataFactory.uniqueToken("payout-zero")
+            val capRef = SettlementDataFactory.uniqueToken("zero-cap")
+            val refundRef = SettlementDataFactory.uniqueToken("zero-ref")
+            val ledgers =
+                listOf(
+                    settlementLedger(merchant, capRef, "50.00", EventType.CAPTURE),
+                    settlementLedger(merchant, refundRef, "50.00", EventType.REFUND),
+                )
+            val clearings =
+                listOf(
+                    settlementClearing(merchant, batchKey, capRef, "50.00", EventType.CAPTURE),
+                    settlementClearing(merchant, batchKey, refundRef, "50.00", EventType.REFUND),
+                )
+            val state = ingestAndAwaitBatch(merchant, batchKey, ledgers, clearings, BatchStatus.READY_FOR_APPROVAL)
+            val oracle = evaluateSettlementOracle(merchant, clearings, ledgers)
+            assertBatchMatchesOracle(state.api, state.db, oracle)
+            assertSoftly {
+                oracle.totals.netPayout.shouldEqualDecimal(BigDecimal.ZERO, "zero netPayout")
+                withClue("Zero netPayout decision") {
+                    oracle.control.payoutDecision shouldBe OraclePayoutDecision.CARRIED_FORWARD
+                }
+            }
+        }
+
+    @Test
+    @Story(Stories.FEE_RESERVE_PAYOUT)
     @Severity(SeverityLevel.CRITICAL)
     @Description(SettlementDescriptions.PAYOUT_DECISIONS)
     fun `marks DEBIT_REQUIRED and clamps rolling reserve at zero when refunds exceed gross`() =

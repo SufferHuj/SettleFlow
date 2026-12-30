@@ -24,6 +24,7 @@ import io.github.sufferhuj.settleflow.testdata.SettlementDataFactory
 import io.kotest.assertions.withClue
 import io.kotest.matchers.nulls.shouldNotBeNull
 import java.math.BigDecimal
+import java.time.Instant
 import java.time.ZoneOffset
 
 internal const val SETTLEMENT_ITEM_PAGE_SIZE = 50
@@ -39,6 +40,7 @@ internal fun settlementLedger(
     ref: String,
     amount: String,
     type: EventType = EventType.CAPTURE,
+    updatedAt: Instant = Instant.now(),
 ): LedgerPostingMessage =
     SettlementDataFactory.ledgerPostingMessage(
         merchantId = merchant.id,
@@ -46,6 +48,7 @@ internal fun settlementLedger(
         postingType = type,
         currency = merchant.currency,
         amount = BigDecimal(amount),
+        updatedAt = updatedAt,
     )
 
 internal fun settlementClearing(
@@ -77,9 +80,9 @@ internal suspend fun FixtureScope.ingestAndAwaitBatch(
         clearingEvents.forEach { publishClearing(it) }
         SuiteEnvironment.awaitAcquirerEventCount(batchKey, clearingEvents.size)
         val settlementDate =
-            clearingEvents
-                .first()
-                .occurredAt
+            withClue("clearingEvents must not be empty for batchKey='$batchKey'") {
+                clearingEvents.firstOrNull().shouldNotBeNull()
+            }.occurredAt
                 .atOffset(ZoneOffset.UTC)
                 .toLocalDate()
         publishBatchClosed(
@@ -113,6 +116,7 @@ internal fun evaluateSettlementOracle(
     merchant: MerchantDto,
     clearingEvents: List<AcquirerClearingMessage>,
     ledgerPostings: List<LedgerPostingMessage>,
+    openCaseRefs: Set<String> = emptySet(),
     resolutions: Map<String, ItemResolution> = emptyMap(),
     previousBatchStatus: OracleBatchStatus? = null,
     previousNetPayout: BigDecimal? = null,
@@ -122,6 +126,7 @@ internal fun evaluateSettlementOracle(
             policy = SuiteEnvironment.defaultPolicy(merchant),
             acquirerEvents = clearingEvents.map(AcquirerClearingMessage::toAcquirerLeg),
             ledgerPostings = ledgerPostings.map(LedgerPostingMessage::toLedgerLeg),
+            openCaseRefs = openCaseRefs,
             resolutions = resolutions,
             previousBatchStatus = previousBatchStatus,
             previousNetPayout = previousNetPayout,

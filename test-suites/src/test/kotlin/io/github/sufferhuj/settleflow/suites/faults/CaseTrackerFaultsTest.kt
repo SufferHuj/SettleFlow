@@ -5,6 +5,7 @@ import io.github.sufferhuj.settleflow.clients.BatchesApiClient
 import io.github.sufferhuj.settleflow.clients.WireMockAdminClient
 import io.github.sufferhuj.settleflow.clients.WorkflowApiClient
 import io.github.sufferhuj.settleflow.core.step
+import io.github.sufferhuj.settleflow.database.DiscrepancyCaseDbRow
 import io.github.sufferhuj.settleflow.messaging.awaitUntil
 import io.github.sufferhuj.settleflow.models.BatchStatus
 import io.github.sufferhuj.settleflow.models.CaseDto
@@ -24,7 +25,9 @@ import io.github.sufferhuj.settleflow.testdata.SettlementDataFactory
 import io.kotest.assertions.assertSoftly
 import io.kotest.assertions.withClue
 import io.kotest.inspectors.forAll
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldEndWith
 import io.kotest.matchers.string.shouldMatch
@@ -68,6 +71,8 @@ class CaseTrackerFaultsTest {
 
             step("Verify externalCaseId persistence and WireMock outgoing payload") {
                 val listedCases = BatchesApiClient.listCases(ctx.batchId).body()
+                val dbCases = SuiteEnvironment.queries.listDiscrepancyCases(ctx.batchUuid)
+                val auditLogs = SuiteEnvironment.queries.listAuditLogs(ctx.batchUuid)
                 val recordedCount = awaitCaseTrackerCallCount(ctx.batchKey, ctx.paymentRef, expectedCount = 1)
                 val recordedPayloads = WireMockAdminClient.findCaseTrackerRequests(ctx.batchKey, ctx.paymentRef)
 
@@ -80,22 +85,23 @@ class CaseTrackerFaultsTest {
                     withClue("DB OPEN discrepancy_case count") {
                         SuiteEnvironment.queries.countDiscrepancyCases(ctx.batchUuid, CaseStatus.OPEN.name) shouldBe 1
                     }
-                    listedCases shouldHaveSize 1
-                    withClue("GET /cases externalCaseId must match POST response") {
-                        listedCases.first().externalCaseId shouldBe created.externalCaseId
-                    }
-                    withClue("GET /cases externalCaseUrl must match POST response") {
-                        listedCases.first().externalCaseUrl shouldBe created.externalCaseUrl
+                    assertDbCaseMatches(dbCases, ctx, request.reasonCode, created)
+                    assertListedCaseMatches(listedCases, created)
+                    withClue("Audit log must record exactly 1 CASE_OPENED event") {
+                        auditLogs.count { it.eventType == AUDIT_CASE_OPENED } shouldBe 1
                     }
                     withClue("Scoped WireMock call count") { recordedCount shouldBe 1 }
                     recordedPayloads shouldHaveSize 1
-                    assertPayloadMatchesRequest(
-                        payload = recordedPayloads.first(),
-                        batchKey = ctx.batchKey,
-                        paymentRef = ctx.paymentRef,
-                        reasonCode = request.reasonCode,
-                        notes = request.notes,
-                    )
+                    val recordedPayload = recordedPayloads.singleOrNull()
+                    if (recordedPayload != null) {
+                        assertPayloadMatchesRequest(
+                            payload = recordedPayload,
+                            batchKey = ctx.batchKey,
+                            paymentRef = ctx.paymentRef,
+                            reasonCode = request.reasonCode,
+                            notes = request.notes,
+                        )
+                    }
                 }
             }
         }
@@ -131,7 +137,7 @@ class CaseTrackerFaultsTest {
     @Test
     @Story(Stories.UPSTREAM_ROLLBACK)
     @Severity(SeverityLevel.CRITICAL)
-    @Description(FaultsDescriptions.RECOVERY_AFTER_FAULT)
+    @Description(FaultsDescriptions.UPSTREAM_FAILURE_ROLLBACK)
     fun caseTrackerTimeoutRollsBackDatabaseAndRecoversAfterStubRemoval() =
         SuiteEnvironment.runE2eTest(layer = Layers.FAULTS) {
             verifyFaultRollbackAndRecovery(
@@ -202,10 +208,18 @@ class CaseTrackerFaultsTest {
                 expectedStatus = null,
             )
         assertProblem(faultResponse, HttpStatusCode.BadGateway.value, CODE_UPSTREAM_UNAVAILABLE)
+        val listedCases = BatchesApiClient.listCases(ctx.batchId).body()
+        val auditLogs = SuiteEnvironment.queries.listAuditLogs(ctx.batchUuid)
         val callsAfterFault = awaitCaseTrackerCallCount(ctx.batchKey, ctx.paymentRef, expectedCount = 1)
         assertSoftly {
             withClue("PostgreSQL must roll back discrepancy_case row after $label fault") {
                 SuiteEnvironment.queries.countDiscrepancyCases(ctx.batchUuid) shouldBe 0
+            }
+            withClue("GET /cases must be empty after $label rollback") {
+                listedCases.shouldBeEmpty()
+            }
+            withClue("Audit log must contain 0 CASE_OPENED rows after $label rollback") {
+                auditLogs.count { it.eventType == AUDIT_CASE_OPENED } shouldBe 0
             }
             withClue("Scoped WireMock call count after fault attempt") {
                 callsAfterFault shouldBe 1
@@ -219,6 +233,9 @@ class CaseTrackerFaultsTest {
         request: CreateCaseDto,
     ) {
         val recovered = WorkflowApiClient.openCase(ctx.batchId, ctx.itemId, analystId, request).body()
+        val listedCases = BatchesApiClient.listCases(ctx.batchId).body()
+        val dbCases = SuiteEnvironment.queries.listDiscrepancyCases(ctx.batchUuid)
+        val auditLogs = SuiteEnvironment.queries.listAuditLogs(ctx.batchUuid)
         val callsAfterRecovery = awaitCaseTrackerCallCount(ctx.batchKey, ctx.paymentRef, expectedCount = 2)
         val recordedPayloads = WireMockAdminClient.findCaseTrackerRequests(ctx.batchKey, ctx.paymentRef)
 
@@ -230,6 +247,11 @@ class CaseTrackerFaultsTest {
             }
             withClue("DB OPEN discrepancy_case count after recovery") {
                 SuiteEnvironment.queries.countDiscrepancyCases(ctx.batchUuid, CaseStatus.OPEN.name) shouldBe 1
+            }
+            assertDbCaseMatches(dbCases, ctx, request.reasonCode, recovered)
+            assertListedCaseMatches(listedCases, recovered)
+            withClue("Audit log must contain exactly 1 CASE_OPENED row after recovery") {
+                auditLogs.count { it.eventType == AUDIT_CASE_OPENED } shouldBe 1
             }
             withClue("Scoped WireMock call count must increment cleanly to 2") {
                 callsAfterRecovery shouldBe 2
@@ -243,6 +265,44 @@ class CaseTrackerFaultsTest {
                     reasonCode = request.reasonCode,
                     notes = request.notes,
                 )
+            }
+        }
+    }
+
+    private fun assertDbCaseMatches(
+        dbCases: List<DiscrepancyCaseDbRow>,
+        ctx: DiscrepantBatchContext,
+        expectedReasonCode: String,
+        expectedCase: CaseDto,
+    ) {
+        withClue("DB discrepancy_case list size") { dbCases shouldHaveSize 1 }
+        val dbCase = dbCases.singleOrNull()
+        if (dbCase != null) {
+            withClue("DB discrepancy_case.itemId") { dbCase.itemId.toString() shouldBe ctx.itemId }
+            withClue("DB discrepancy_case.reasonCode") { dbCase.reasonCode shouldBe expectedReasonCode }
+            withClue("DB discrepancy_case.status") { dbCase.status shouldBe CaseStatus.OPEN.name }
+            withClue("DB discrepancy_case.externalCaseId") {
+                dbCase.externalCaseId shouldBe expectedCase.externalCaseId
+            }
+            withClue("DB discrepancy_case.externalCaseUrl") {
+                dbCase.externalCaseUrl shouldBe expectedCase.externalCaseUrl
+            }
+        }
+    }
+
+    private fun assertListedCaseMatches(
+        listedCases: List<CaseDto>,
+        expectedCase: CaseDto,
+    ) {
+        withClue("GET /cases list size") { listedCases shouldHaveSize 1 }
+        val listedCase = listedCases.singleOrNull()
+        if (listedCase != null) {
+            withClue("GET /cases status must be OPEN") { listedCase.status shouldBe CaseStatus.OPEN }
+            withClue("GET /cases externalCaseId must match POST response") {
+                listedCase.externalCaseId shouldBe expectedCase.externalCaseId
+            }
+            withClue("GET /cases externalCaseUrl must match POST response") {
+                listedCase.externalCaseUrl shouldBe expectedCase.externalCaseUrl
             }
         }
     }
@@ -270,11 +330,12 @@ class CaseTrackerFaultsTest {
         val batchId = db.id.toString()
         val items = BatchesApiClient.listItems(batchId, paymentRef = paymentRef).body().items
         items shouldHaveSize 1
+        val item = items.singleOrNull().shouldNotBeNull()
         return DiscrepantBatchContext(
             batchKey = batchKey,
             batchId = batchId,
             batchUuid = db.id,
-            itemId = items.first().id,
+            itemId = item.id,
             paymentRef = paymentRef,
         )
     }
@@ -336,7 +397,8 @@ class CaseTrackerFaultsTest {
     companion object {
         private const val REASON_ACQUIRER_ONLY = "ACQUIRER_ONLY_INVESTIGATION"
         private const val CODE_UPSTREAM_UNAVAILABLE = "UPSTREAM_UNAVAILABLE"
-        private const val CASE_TRACKER_TIMEOUT_DELAY_MS = 3_000
+        private const val AUDIT_CASE_OPENED = "CASE_OPENED"
+        private const val CASE_TRACKER_TIMEOUT_DELAY_MS = 4_000
         private val EXTERNAL_CASE_ID_REGEX = Regex("^SF-[A-Z0-9]+$")
         private val CALL_JOURNAL_TIMEOUT = 6.seconds
         private val CALL_JOURNAL_POLL_INTERVAL = 100.milliseconds
