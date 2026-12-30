@@ -9,7 +9,9 @@
 
 **English** | [Русский](README.ru.md) · [Architecture](docs/ARCHITECTURE.md) · [Progress Log](docs/PROGRESS.md) · [AI-QA Plugin](ai-qa/README.md) · [Live Allure Report](https://sufferhuj.github.io/SettleFlow/)
 
-A **100% clean-room, multi-module Kotlin QA automation framework** for an event-driven merchant acquiring, clearing, reconciliation, and settlement backend (**SettleFlow**). The repository includes both the reusable black-box test framework (`framework/*` + `test-suites`) and a self-contained Dockerized System Under Test (`sut/` + `docker/`), so the entire stack runs reproducibly with zero external dependencies or API keys.
+A multi-module Kotlin test automation framework for **SettleFlow**, a merchant acquiring, clearing, reconciliation, and settlement backend. It tests the REST API, OpenAPI 3 contracts, Kafka event processing, financial calculations, transactional rollbacks on upstream faults, and concurrent state transitions.
+
+The test environment runs locally in Docker (Ktor service, PostgreSQL 16, Kafka KRaft, WireMock). Tests cross-check API responses, read-only PostgreSQL state (jOOQ), XLSX/CSV exports, and a deterministic `BigDecimal` oracle with no external services or API keys required.
 
 ---
 
@@ -18,7 +20,7 @@ A **100% clean-room, multi-module Kotlin QA automation framework** for an event-
 - **Strict Black-Box Isolation** — `:sut` is never referenced in any `framework/*` or `:test-suites` dependency graph; tests interact exclusively over REST (`Ktor 3`), Apache Kafka (KRaft), WireMock Admin, and read-only PostgreSQL (`jOOQ`).
 - **Two-Level Deterministic Financial Oracle**
   - **Level 1 (`framework:oracle`)**: pure-Kotlin `BigDecimal` oracle with 4 domain sub-oracles (`MatchingOracle`, `FeeAndReserveOracle`, `PayoutAndControlOracle`, `DiscrepancyRecalculationOracle`), composite `SettleFlowOracle` facade, and JSON `OracleCli` (zero LLM calls in tests or CI).
-  - **Level 2 (`ai-qa/`)**: clean-room domain knowledge base ([`ai-qa/kb/`](ai-qa/kb/)), reusable agent skill ([`SKILL.md`](ai-qa/skills/settleflow-oracle/SKILL.md)), and 4 JSON scenarios ([`ai-qa/examples/`](ai-qa/examples/)) that delegate money math to `OracleCli` instead of mental arithmetic.
+  - **Level 2 (`ai-qa/`)**: domain knowledge base ([`ai-qa/kb/`](ai-qa/kb/)), reusable agent skill ([`SKILL.md`](ai-qa/skills/settleflow-oracle/SKILL.md)), and 4 JSON scenarios ([`ai-qa/examples/`](ai-qa/examples/)) that delegate money math to `OracleCli` instead of mental arithmetic.
 - **Triple Read-Only PostgreSQL Guardrail** — `settleflow_ro` role (`default_transaction_read_only = on`, `SELECT`-only grants) + HikariCP/pgjdbc `readOnly` & `withRollbackGuard` + `PostgresSqlLexer`-backed `ReadOnlySqlGuard` blocking mutating keywords, stacked queries, `SELECT INTO`, locking clauses, and side-effecting admin/sequence functions.
 - **Coroutine-Safe Allure & Secret Redaction** — `CoroutineStepElement` (`ThreadContextElement`) bridges `AllureLifecycle.threadContext` across Ktor CIO suspensions, dispatcher hops, and parallel `async` children; `SecretRedactor` recursively masks credentials in headers, URLs, query parameters, and JSON payloads while preserving numeric precision.
 - **Hardened HTTP Transport** — one shared Ktor CIO `HttpClient` per host (`SettleFlowApiBase`), streaming `executePrepared` enforcement of `maxResponseBytes` (`16 MiB` default), retries strictly limited to idempotent `GET`/`HEAD`/`OPTIONS` on `502`/`503`/`504`, and live OpenAPI `3.0.3` validation via `OpenApiContractValidator`.
@@ -176,9 +178,3 @@ Windows PowerShell:
 2. **`e2e-suite`** — boots the Docker Compose stand (`./scripts/sut.sh up`), executes `:test-suites:test` (with optional `workflow_dispatch` `includeTags`), verifies clean DB/WireMock state, scans `build/allure-results/` for secret leaks, and publishes a JUnit step summary.
 3. **`build-allure-report`** — downloads `allure-results`, pulls prior `history/` from GitHub Pages when available, builds the HTML report with Allure CLI `2.36.0` and environment/executor metadata, and re-scans `allure-report/` for secret leaks.
 4. **`deploy-allure-pages`** — deploys the report with trend history to [GitHub Pages](https://sufferhuj.github.io/SettleFlow/) on `push` to `main` or `workflow_dispatch`.
-
----
-
-## Clean-Room Notice
-
-All domain rules, financial formulas, PostgreSQL DDL, OpenAPI `3.0.3` contracts, Kafka schemas, Detekt configuration, and test suites were written from scratch using public acquiring/settlement conventions and open-source Maven Central dependencies. No proprietary code, tariffs, or internal schemas are included.

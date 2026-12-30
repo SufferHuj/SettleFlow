@@ -9,7 +9,9 @@
 
 [English](README.md) | **Русский** · [Архитектура](docs/ARCHITECTURE.md) · [Журнал разработки](docs/PROGRESS.md) · [AI-QA плагин](ai-qa/README.md) · [Allure Report](https://sufferhuj.github.io/SettleFlow/)
 
-**100% clean-room многомодульный фреймворк автотестирования на Kotlin** для событийно-ориентированного бэкенда эквайринга, клиринга, сверки и расчётов с мерчантами (**SettleFlow**). В репозиторий входят как переиспользуемый black-box фреймворк (`framework/*` + `test-suites`), так и автономный Docker-стенд тестируемого сервиса (`sut/` + `docker/`), поэтому вся система запускается воспроизводимо без внешних сервисов и LLM API-ключей.
+Многомодульный фреймворк автотестирования на Kotlin для **SettleFlow** — бэкенда эквайринга, клиринга, сверки транзакций и расчётов с мерчантами. Проверяет REST API, контракты OpenAPI 3, обработку событий Kafka, финансовую математику, откат транзакций при сбоях внешних сервисов и гонки при конкурентных запросах.
+
+Тестовый стенд поднимается локально в Docker (сервис на Ktor, PostgreSQL 16, Kafka KRaft, WireMock). Тесты сверяют ответы API, состояние в read-only PostgreSQL (jOOQ), выгрузки XLSX/CSV и детерминированный `BigDecimal`-оракул — без внешних сервисов и API-ключей.
 
 ---
 
@@ -18,7 +20,7 @@
 - **Строгая black-box изоляция** — модуль `:sut` никогда не подключается в зависимости `framework/*` или `:test-suites`. Взаимодействие идёт исключительно через REST (`Ktor 3`), Apache Kafka (KRaft), WireMock Admin и read-only PostgreSQL (`jOOQ`).
 - **Двухуровневый детерминированный финансовый оракул**
   - **Уровень 1 (`framework:oracle`)**: pure-Kotlin оракул на `BigDecimal` из 4 суборакулов (`MatchingOracle`, `FeeAndReserveOracle`, `PayoutAndControlOracle`, `DiscrepancyRecalculationOracle`), фасада `SettleFlowOracle` и JSON-утилиты `OracleCli` (ноль вызовов LLM в тестах и CI).
-  - **Уровень 2 (`ai-qa/`)**: clean-room база знаний ([`ai-qa/kb/`](ai-qa/kb/)), скилл для AI-агентов ([`SKILL.md`](ai-qa/skills/settleflow-oracle/SKILL.md)) и 4 JSON-сценария ([`ai-qa/examples/`](ai-qa/examples/)), которые считают суммы через `OracleCli`, исключая галлюцинации.
+  - **Уровень 2 (`ai-qa/`)**: база знаний домена ([`ai-qa/kb/`](ai-qa/kb/)), скилл для AI-агентов ([`SKILL.md`](ai-qa/skills/settleflow-oracle/SKILL.md)) и 4 JSON-сценария ([`ai-qa/examples/`](ai-qa/examples/)), которые считают суммы через `OracleCli`, исключая галлюцинации.
 - **Тройная read-only защита PostgreSQL** — роль `settleflow_ro` (`default_transaction_read_only = on`, права только на `SELECT`) + HikariCP/pgjdbc `readOnly` и `withRollbackGuard` + `ReadOnlySqlGuard` на базе лексера `PostgresSqlLexer`, блокирующий мутирующие ключевые слова, мультизапросы (stacked queries), `SELECT INTO`, блокировки и админ-/sequence-функции с побочными эффектами.
 - **Coroutine-safe Allure и маскирование секретов** — `CoroutineStepElement` (`ThreadContextElement`) переносит стек `AllureLifecycle.threadContext` через приостановки Ktor CIO, переключения диспетчеров и дочерние `async`-корутины; `SecretRedactor` рекурсивно маскирует секреты в заголовках, URL, параметрах и JSON-телах, сохраняя точность чисел.
 - **Защищённый HTTP-транспорт** — один общий Ktor CIO `HttpClient` на хост (`SettleFlowApiBase`), потоковое ограничение `maxResponseBytes` (`16 MiB` по умолчанию) через `executePrepared`, ретраи строго для идемпотентных `GET`/`HEAD`/`OPTIONS` на `502`/`503`/`504` и живая проверка контракта OpenAPI `3.0.3` через `OpenApiContractValidator`.
@@ -176,9 +178,3 @@ Windows PowerShell:
 2. **`e2e-suite`** — поднятие стенда (`./scripts/sut.sh up`), запуск `:test-suites:test` (поддерживается `includeTags` при `workflow_dispatch`), проверка чистоты БД и WireMock, сканирование `build/allure-results/` на утечки секретов и JUnit-сводка в step summary.
 3. **`build-allure-report`** — скачивание `allure-results`, загрузка прошлой `history/` с GitHub Pages (при наличии), сборка HTML-отчёта через Allure CLI `2.36.0` с метаданными окружения и executor и повторный скан `allure-report/` на секреты.
 4. **`deploy-allure-pages`** — публикация отчёта с историей трендов на [GitHub Pages](https://sufferhuj.github.io/SettleFlow/) при `push` в `main` или ручном `workflow_dispatch`.
-
----
-
-## Уведомление о clean-room разработке
-
-Предметная область, финансовые формулы, схема PostgreSQL, контракт OpenAPI `3.0.3`, форматы Kafka-событий, конфигурация Detekt и автотесты созданы с нуля на основе общепринятых стандартов эквайринга и открытых библиотек Maven Central. Проект не содержит проприетарного кода, тарифов или внутренних схем.
