@@ -63,6 +63,7 @@ class AsyncAwaitTest {
             ex.message shouldNotContain "super_secret_999"
             ex.message shouldContain "[REDACTED]"
             ex.cause.shouldNotBeNull()
+            ex.stackTraceToString() shouldNotContain "super_secret_999"
             attempts.get() shouldBe 20
         }
 

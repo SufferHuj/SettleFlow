@@ -35,7 +35,7 @@ class SettleFlowKafkaProducer(
     private val sendTimeoutMs: Long = DEFAULT_SEND_TIMEOUT_MS,
     private val closeTimeout: Duration = Duration.ofSeconds(DEFAULT_CLOSE_TIMEOUT_SECONDS),
 ) : Closeable {
-    constructor(config: EnvConfig = EnvConfig.load()) : this(
+    constructor(config: EnvConfig = EnvConfig.shared) : this(
         producer = createKafkaProducer(config),
     )
 
@@ -108,19 +108,14 @@ class SettleFlowKafkaProducer(
         private val logger = LoggerFactory.getLogger(SettleFlowKafkaProducer::class.java)
         private val instanceSequence = AtomicLong(0L)
 
-        @Volatile
-        private var sharedInitialized = false
-
-        val shared: SettleFlowKafkaProducer by lazy {
-            sharedInitialized = true
-            SettleFlowKafkaProducer(EnvConfig.load())
-        }
+        private val sharedProducer = lazy { SettleFlowKafkaProducer() }
+        val shared: SettleFlowKafkaProducer by sharedProducer
 
         init {
             Runtime.getRuntime().addShutdownHook(
                 Thread(
                     {
-                        if (sharedInitialized) {
+                        if (sharedProducer.isInitialized()) {
                             closeQuietly(shared)
                         }
                     },

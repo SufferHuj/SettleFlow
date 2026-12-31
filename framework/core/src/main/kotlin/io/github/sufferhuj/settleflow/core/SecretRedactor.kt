@@ -5,11 +5,9 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.databind.node.TextNode
-import org.slf4j.LoggerFactory
 
 object SecretRedactor {
     private const val REDACTED = "[REDACTED]"
-    private val logger = LoggerFactory.getLogger(SecretRedactor::class.java)
 
     private val SENSITIVE_HEADERS =
         setOf(
@@ -25,19 +23,6 @@ object SecretRedactor {
             "x-csrf-token",
             "x-xsrf-token",
             "x-secret-key",
-        )
-
-    private val SENSITIVE_HEADER_SEGMENTS =
-        setOf(
-            "authorization",
-            "cookie",
-            "password",
-            "passwd",
-            "passphrase",
-            "secret",
-            "token",
-            "credential",
-            "credentials",
         )
 
     private val SENSITIVE_KEY_SEGMENTS =
@@ -126,10 +111,7 @@ object SecretRedactor {
     private fun isSensitiveHeader(headerName: String): Boolean {
         val lower = headerName.lowercase()
         if (lower in SENSITIVE_HEADERS) return true
-        val segments = lower.split('-', '_')
-        if (segments.any { it in SENSITIVE_HEADER_SEGMENTS }) return true
-        val normalized = lower.replace("-", "").replace("_", "")
-        return SENSITIVE_COMPOUND_TERMS.any { term -> term in normalized }
+        return "cookie" in lower.split('-', '_') || isSensitiveKey(headerName)
     }
 
     internal fun redactParameterValue(
@@ -153,9 +135,9 @@ object SecretRedactor {
             val tree = JsonMapper.shared.readTree(rawJson)
             val scrubbed = scrubNode(tree)
             JsonMapper.shared.writeValueAsString(scrubbed)
-        } catch (ex: JsonProcessingException) {
-            logger.debug("Body is not valid JSON during redaction: {}", ex.originalMessage)
-            redactText(rawJson)
+        } catch (_: JsonProcessingException) {
+            // Incomplete JSON can contain an unterminated credential.
+            REDACTED
         }
 
     private fun scrubNode(node: JsonNode): JsonNode =

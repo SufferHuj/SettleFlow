@@ -1,180 +1,167 @@
-# SettleFlow QA Automation Framework
+# SettleFlow
 
-[![CI](https://github.com/SufferHuj/SettleFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/SufferHuj/SettleFlow/actions/workflows/ci.yml)
-[![Allure Report](https://img.shields.io/badge/Allure%20Report-GitHub%20Pages-blue?logo=qameta)](https://sufferhuj.github.io/SettleFlow/)
-![Kotlin](https://img.shields.io/badge/Kotlin-2.5.0-7F52FF?logo=kotlin&logoColor=white)
-![Java](https://img.shields.io/badge/Java-21%20LTS-ED8B00?logo=openjdk&logoColor=white)
-![Gradle](https://img.shields.io/badge/Gradle-8.14.9-02303A?logo=gradle&logoColor=white)
-![Tests](https://img.shields.io/badge/Tests-178%20passed%20%28126%20unit%20%2B%2052%20E2E%29-2EA44F)
+[![CI](https://github.com/SufferHuj/SettleFlow/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SufferHuj/SettleFlow/actions/workflows/ci.yml)
+[![Allure Report](https://img.shields.io/badge/Allure-Report-FF6C37)](https://sufferhuj.github.io/SettleFlow/)
+[![Kotlin](https://img.shields.io/badge/Kotlin-JDK%2021-7F52FF?logo=kotlin&logoColor=white)](gradle/libs.versions.toml)
 
-**English** | [Русский](README.ru.md) · [Architecture](docs/ARCHITECTURE.md) · [Progress Log](docs/PROGRESS.md) · [AI-QA Plugin](ai-qa/README.md) · [Live Allure Report](https://sufferhuj.github.io/SettleFlow/)
+**English** · [Русский](#ru)
 
-A multi-module Kotlin test automation framework for **SettleFlow**, a merchant acquiring, clearing, reconciliation, and settlement backend. It tests the REST API, OpenAPI 3 contracts, Kafka event processing, financial calculations, transactional rollbacks on upstream faults, and concurrent state transitions.
+SettleFlow is a Kotlin test automation framework for payment reconciliation and merchant payouts. It includes a Ktor service that matches clearing events from an acquirer with internal ledger entries and calculates how much to pay each merchant.
 
-The test environment runs locally in Docker (Ktor service, PostgreSQL 16, Kafka KRaft, WireMock). Tests cross-check API responses, read-only PostgreSQL state (jOOQ), XLSX/CSV exports, and a deterministic `BigDecimal` oracle with no external services or API keys required.
+The tests send events through Kafka and compare REST responses, PostgreSQL records and exported reports against an independent calculation model. The model uses `BigDecimal` and runs without the service.
 
----
+## Test suites
 
-## Highlights & Engineering Decisions
+| Suite | What it checks |
+| --- | --- |
+| [Unit](framework/) | HTTP clients, fixtures, SQL safeguards and settlement calculations |
+| [Smoke](test-suites/src/test/kotlin/io/github/sufferhuj/settleflow/suites/smoke/) | Service readiness, Kafka, WireMock and read-only database access |
+| [API](test-suites/src/test/kotlin/io/github/sufferhuj/settleflow/suites/api/) | Merchant configuration, batch operations, permissions and OpenAPI contracts |
+| [Kafka](test-suites/src/test/kotlin/io/github/sufferhuj/settleflow/suites/kafka/) | Out-of-order events, duplicates and reconciliation of clearing and ledger records |
+| [Settlement](test-suites/src/test/kotlin/io/github/sufferhuj/settleflow/suites/settlement/) | Fees, reserves, currency rounding, disputes, payouts and CSV/XLSX exports |
+| [Concurrency](test-suites/src/test/kotlin/io/github/sufferhuj/settleflow/suites/concurrency/) | Conflicting updates and repeated approvals |
+| [Faults](test-suites/src/test/kotlin/io/github/sufferhuj/settleflow/suites/faults/) | Rollback and recovery when the external case tracker fails or times out |
 
-- **Strict Black-Box Isolation** — `:sut` is never referenced in any `framework/*` or `:test-suites` dependency graph; tests interact exclusively over REST (`Ktor 3`), Apache Kafka (KRaft), WireMock Admin, and read-only PostgreSQL (`jOOQ`).
-- **Two-Level Deterministic Financial Oracle**
-  - **Level 1 (`framework:oracle`)**: pure-Kotlin `BigDecimal` oracle with 4 domain sub-oracles (`MatchingOracle`, `FeeAndReserveOracle`, `PayoutAndControlOracle`, `DiscrepancyRecalculationOracle`), composite `SettleFlowOracle` facade, and JSON `OracleCli` (zero LLM calls in tests or CI).
-  - **Level 2 (`ai-qa/`)**: domain knowledge base ([`ai-qa/kb/`](ai-qa/kb/)), reusable agent skill ([`SKILL.md`](ai-qa/skills/settleflow-oracle/SKILL.md)), and 4 JSON scenarios ([`ai-qa/examples/`](ai-qa/examples/)) that delegate money math to `OracleCli` instead of mental arithmetic.
-- **Triple Read-Only PostgreSQL Guardrail** — `settleflow_ro` role (`default_transaction_read_only = on`, `SELECT`-only grants) + HikariCP/pgjdbc `readOnly` & `withRollbackGuard` + `PostgresSqlLexer`-backed `ReadOnlySqlGuard` blocking mutating keywords, stacked queries, `SELECT INTO`, locking clauses, and side-effecting admin/sequence functions.
-- **Coroutine-Safe Allure & Secret Redaction** — `CoroutineStepElement` (`ThreadContextElement`) bridges `AllureLifecycle.threadContext` across Ktor CIO suspensions, dispatcher hops, and parallel `async` children; `SecretRedactor` recursively masks credentials in headers, URLs, query parameters, and JSON payloads while preserving numeric precision.
-- **Hardened HTTP Transport** — one shared Ktor CIO `HttpClient` per host (`SettleFlowApiBase`), streaming `executePrepared` enforcement of `maxResponseBytes` (`16 MiB` default), retries strictly limited to idempotent `GET`/`HEAD`/`OPTIONS` on `502`/`503`/`504`, and live OpenAPI `3.0.3` validation via `OpenApiContractValidator`.
-- **Offline, Relocatable jOOQ Codegen** — generates 32 immutable Kotlin files across 9 tables directly from [`V1__init_schema.sql`](sut/src/main/resources/db/migration/V1__init_schema.sql) using `DDLDatabase` and `PathSensitivity.RELATIVE` (zero live DB needed during `verifyUnit`).
-- **Deterministic Faults & Concurrency** — scoped `matchesJsonPath` WireMock fault stubs (`502`/`503`/timeout) verifying PostgreSQL ACID rollback and recovery; `CompletableDeferred` barrier races including 10-way `POST /cases`, Kafka duplicate storm with sentinel watermark, and 8-way same/distinct `Idempotency-Key` `approve` races.
-- **Strict Quality Gate** — Kotlin K2 `allWarningsAsErrors = true`, `detekt 2.0.0-alpha.8` (`warningsAsErrors: true`), `ktlint-gradle 14.2.0`, `STABLE_CONFIGURATION_CACHE`, and `TYPESAFE_PROJECT_ACCESSORS`.
+## Project structure
 
----
-
-## Verified Test Matrix (178 / 178 Passing)
-
-Last verified full run on `main` (`b1d2d36`, live CI run [`52787762876`](https://github.com/SufferHuj/SettleFlow/actions/runs/52787762876)): **178 tests across 29 suites** — `0` failures, `0` errors, `0` skipped, **0 leftover rows** across all 9 PostgreSQL tables, **0 leftover WireMock stubs** (only the baseline `default-create-case.json` mapping remains), and **0 secret leaks** in `build/allure-results/`.
-
-| Group | Module / Layer | Suites | Tests | Key Coverage |
-|---|---|---:|---:|---|
-| Unit | `framework:core` | 6 | 20 | `SecretRedactor`, `EnvConfig`, `JsonMapper`, `ApiResponse`, `CoroutineStepElement`, `KtorClientFactory` (retries + streaming cap) |
-| Unit | `framework:models` | 1 | 4 | DTO & `BigDecimal` JSON serialization |
-| Unit | `framework:database` | 2 | 52 | `ReadOnlySqlGuard` / `PostgresSqlLexer` attack vectors, `ReadOnlyDatabase` rollback guard |
-| Unit | `framework:oracle` | 2 | 24 | 4 sub-oracles, `SettleFlowOracle`, `OracleCli` (BOM stripping, strict JSON, relative paths, piped `stdin`) |
-| Unit | `framework:clients` | 3 | 13 | `SettleFlowApiBase`, domain clients, `WireMockAdminClient`, `OpenApiContractValidator` |
-| Unit | `framework:messaging` | 2 | 7 | Kafka producer configuration & `AsyncAwait` diagnostics |
-| Unit | `framework:testdata` | 2 | 6 | `FixtureScope` `NonCancellable` cleanup & `SettlementDataFactory` |
-| **Unit subtotal** | **7 framework modules** | **18** | **126** | **Runs 100% offline (no Docker required)** |
-| E2E | `smoke` | 1 | 6 | `/healthz`, `/openapi.yaml`, Kafka & WireMock readiness, `settleflow_ro` role identity & `SQLSTATE 25006`/`42501` checks |
-| E2E | `api` | 3 | 18 | OpenAPI `3.0.3` contracts (incl. headers & `403`/`409`), merchant CRUD & pagination/filters, RBAC, 4-eyes, `Idempotency-Key` |
-| E2E | `kafka` | 3 | 8 | Out-of-order `BatchClosed`, `GATE_FAILED` → recovery, 5 match classes (`0.01` USD / `1` JPY + JSONB), dedup, `updatedAt` upsert, `SETTLED` immutability |
-| E2E | `settlement` | 2 | 12 | Oracle parity (`USD`/`EUR`/`JPY`, `HALF_EVEN`, rolling reserve, threshold boundaries), `OPEN` case exclusion, Kafka resolution, `payoutDecision` flips, XLSX (POI) & CSV |
-| E2E | `faults` | 1 | 4 | WireMock happy path (`external_case_id` in DB), `502`/`503`/timeout → rollback (`0` cases & `0` audit rows) → recovery |
-| E2E | `concurrency` | 1 | 4 | `CompletableDeferred` barriers: 10× `POST /cases`, 10× Kafka duplicate storm, 8× distinct-key & 8× same-key `POST /approve` |
-| **E2E subtotal** | **`test-suites` (6 layers)** | **11** | **52** | **Black-box against Docker Compose stand** |
-| **Total** | **All modules** | **29** | **178** | **0 fail / 0 error / 0 skip** |
-
----
-
-## Tech Stack
-
-| Area | Technology & Version |
-|---|---|
-| Language & JVM | Kotlin `2.5.0` (K2, `-Werror`), JVM `21 LTS` (auto-provisioned via Foojay `1.0.0`) |
-| Build & Quality | Gradle `8.14.9`, `build-logic` convention plugins, Detekt `2.0.0-alpha.8`, `ktlint-gradle` `14.2.0` |
-| Coroutines & HTTP | `kotlinx-coroutines` `1.11.0`, Ktor `3.6.3` (CIO client / Netty SUT), Jackson `2.23.1` |
-| Contracts & Docs | OpenAPI `3.0.3`, Atlassian `swagger-request-validator-core` `2.46.1`, Apache POI `5.5.1` |
-| Database | PostgreSQL `16` (`postgres:16-alpine`), Flyway `13.15.0`, jOOQ `3.21.10` (`DDLDatabase`), HikariCP `7.1.0`, pgjdbc `42.7.15` |
-| Messaging & Mocks | Apache Kafka `4.1.0` KRaft (Docker) / `kafka-clients` `4.4.0`, WireMock `3.13.2` (Docker) / `wiremock-standalone` `3.13.3` |
-| Testing & Reporting | JUnit `5.14.5`, Kotest `6.3.0`, Allure `2.35.6` (`allure-jupiter`) / CLI `2.36.0` (CI), Awaitility `4.4.1`, Datafaker `2.7.0`, Logback `1.6.10` |
-
-See [`gradle/libs.versions.toml`](gradle/libs.versions.toml) and [`docker/docker-compose.yml`](docker/docker-compose.yml) for the complete version definitions.
-
----
-
-## Repository Layout
+The [calculation model](framework/oracle/) and the [service](sut/) are separate modules. The integration suite maps test data to the model's inputs and reads the service database through a dedicated read-only role.
 
 ```text
-qa-kotlin-settleflow/
-├── .github/workflows/ci.yml        # 4-stage CI: quality-gate -> e2e-suite -> build-allure-report -> deploy-allure-pages
-├── ai-qa/                          # Level 2 oracle: domain KB, SKILL.md, 4 JSON example scenarios
-├── build-logic/                    # Convention plugins (kotlin-base, quality, test-suite) + AllureResultsArgumentProvider
-├── config/detekt/detekt.yml        # Strict Detekt ruleset (warningsAsErrors: true)
-├── docker/                         # docker-compose.yml, multi-stage Dockerfile.sut, PG RO role init, baseline WireMock stub
-├── docs/                           # ARCHITECTURE.md and PROGRESS.md
-├── framework/
-│   ├── core/                       # EnvConfig, KtorClientFactory, SecretRedactor, CoroutineStepElement, ApiResponse, JsonMapper
-│   ├── models/                     # Typed REST & Kafka DTOs, enums, BigDecimal serialization
-│   ├── oracle/                     # Level 1 oracle: 4 sub-oracles, SettleFlowOracle facade, OracleCli
-│   ├── clients/                    # SettleFlowApiBase (1 HttpClient/host), domain clients, WireMockAdminClient, OpenAPI validator
-│   ├── database/                   # jOOQ DDLDatabase codegen (9 tables / 32 files), ReadOnlyDatabase, ReadOnlySqlGuard, queries
-│   ├── messaging/                  # SettleFlowKafkaProducer + deterministic AsyncAwait helpers
-│   └── testdata/                   # FixtureScope (NonCancellable cleanup) + SettlementDataFactory (Datafaker)
-├── scripts/                        # sut.sh, sut.ps1, ci-summary.py, scan-allure-secrets.sh
-├── sut/                            # Isolated Ktor 3 + PostgreSQL + Kafka service (V1__init_schema.sql, openapi.yaml)
-└── test-suites/                    # 6 E2E layers (smoke, api, kafka, settlement, faults, concurrency) + Allure metadata + Kotest assertions
+framework/
+  core/        Configuration, Ktor transport, redaction and Allure steps
+  models/      REST and Kafka contracts
+  clients/     SettleFlow and WireMock clients, OpenAPI validation
+  database/    Read-only PostgreSQL queries with jOOQ
+  messaging/   Kafka producer and coroutine polling
+  oracle/      Independent calculations and command-line runner
+  testdata/    Data factories and per-test cleanup
+test-suites/   End-to-end tests and shared assertions
+sut/           Ktor service and database migrations
+docker/        PostgreSQL, Kafka, WireMock and the service
+scripts/       Environment management, CI summaries and report checks
 ```
 
----
+[Architecture guide](docs/ARCHITECTURE.md) · [Example scenarios](ai-qa/examples/) · [AI-QA tools](ai-qa/README.md)
 
-## Quick Start
+## Quick start
 
-### Prerequisites
+Use JDK 21 and the included Gradle Wrapper. From the repository root, run the static checks and unit tests, then calculate the expected payout for a sample batch. Neither command needs Docker.
 
-- **Docker Desktop / Docker Engine** with Compose v2 (only required for E2E tests; unit tests and `OracleCli` run without Docker).
-- **JDK 21 LTS** is auto-provisioned via Gradle Foojay Daemon JVM ([`gradle/gradle-daemon-jvm.properties`](gradle/gradle-daemon-jvm.properties)), even if your local `JAVA_HOME` points to another JDK version (e.g., JDK 20). Note: the first run requires internet access to download the JDK toolchain and Maven Central dependencies.
-
-### Default Stand Ports
-
-PostgreSQL binds to host port **`5434`** by default (to avoid colliding with a local `:5432` server). Copy [`.env.example`](.env.example) to `.env` (never commit `.env`) to override `POSTGRES_PORT` for Docker Compose as well as QA client endpoints, credentials, and timeouts (`8080`, `8089`, and `9092` host bindings are fixed in [`docker-compose.yml`](docker/docker-compose.yml)).
-
-| Service | Host Port | Purpose |
-|---|---:|---|
-| `settleflow-service` | `8080` | REST API, `/healthz`, `/openapi.yaml` |
-| `settleflow-wiremock` | `8089` | External Case-Tracker stub & `/__admin` API |
-| `settleflow-postgres` | `5434` | PostgreSQL 16 (app role + `settleflow_ro` SELECT-only role) |
-| `settleflow-kafka` | `9092` | Single-node Kafka KRaft broker (3 auto-created topics) |
-
-### 1. Run Quality Gate + Unit Tests (No Docker)
-
-Linux / macOS:
-
-```bash
-./gradlew verifyUnit --no-daemon
-```
-
-Windows PowerShell:
-
-```powershell
-.\gradlew.bat verifyUnit --no-daemon
-```
-
-### 2. Run the Standalone Financial Oracle CLI (No Docker)
-
-Linux / macOS (file or piped `stdin`):
-
-```bash
+```sh
+./gradlew verifyUnit
 ./gradlew :framework:oracle:run --quiet --args="ai-qa/examples/mixed-batch-usd.json"
-cat ai-qa/examples/jpy-rounding.json | ./gradlew :framework:oracle:run --quiet --args="-"
 ```
 
-Windows PowerShell (file or piped `stdin`):
+## Running tests
 
-```powershell
-.\gradlew.bat :framework:oracle:run --quiet --args="ai-qa/examples/mixed-batch-usd.json"
-Get-Content -Raw ai-qa/examples/jpy-rounding.json | .\gradlew.bat :framework:oracle:run --quiet --args="-"
-```
+Start Docker with Compose v2. The stack uses localhost ports `8080` (API), `8089` (WireMock), `9092` (Kafka) and `5434` (PostgreSQL). To override defaults, copy [.env.example](.env.example) to `.env`. Environment variables take precedence.
 
-### 3. Start the Docker Stand & Run E2E Tests
-
-Linux / macOS:
-
-```bash
+```sh
 ./scripts/sut.sh up
-./gradlew cleanAllure :test-suites:test --no-daemon
-# Optional tag filter:
-./gradlew :test-suites:test -PincludeTags=smoke,api --no-daemon
+./gradlew cleanAllure :test-suites:test
 ./scripts/sut.sh down
 ```
 
-Windows PowerShell:
+For a subset, add `"-PincludeTags=smoke,api"` to the test command. **The `down` script deletes the stack's volumes.** Use a disposable test environment.
+
+<details>
+<summary>Windows PowerShell</summary>
 
 ```powershell
+.\gradlew.bat verifyUnit
+.\gradlew.bat :framework:oracle:run --quiet "--args=ai-qa/examples/mixed-batch-usd.json"
 .\scripts\sut.ps1 up
-.\gradlew.bat cleanAllure :test-suites:test --no-daemon
-# Optional tag filter:
-.\gradlew.bat :test-suites:test "-PincludeTags=smoke,api" --no-daemon
+.\gradlew.bat cleanAllure :test-suites:test
 .\scripts\sut.ps1 down
 ```
 
-> **Windows PowerShell tip:** Use `;` instead of `&&` on PowerShell 5.1, and quote both `--args="..."` and comma-separated Gradle properties such as `"-PincludeTags=smoke,api"` (otherwise PowerShell parses `,` as an array operator) so Gradle forwards them cleanly under `STABLE_CONFIGURATION_CACHE`. If `sut.ps1` is blocked by execution policy, invoke it with `powershell -ExecutionPolicy Bypass -File .\scripts\sut.ps1 up`.
+</details>
+
+## CI and reports
+
+[GitHub Actions](.github/workflows/ci.yml) runs ktlint, Detekt, unit tests, the calculation CLI and the Docker suite. It checks PostgreSQL and WireMock for leftover test data and scans Allure results and HTML reports for exposed secrets.
+
+Download the `allure-report` artifact from a workflow run or open the [published report for main](https://sufferhuj.github.io/SettleFlow/).
 
 ---
 
-## CI/CD Pipeline
+<a id="ru"></a>
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) defines a 4-stage pipeline:
+[English](#settleflow) · **Русский**
 
-1. **`quality-gate`** — runs `./gradlew verifyUnit --no-daemon` (Detekt, ktlint, `-Werror`, 126 unit tests) and smoke-checks `OracleCli` on `ai-qa/examples/mixed-batch-usd.json` (no Docker needed).
-2. **`e2e-suite`** — boots the Docker Compose stand (`./scripts/sut.sh up`), executes `:test-suites:test` (with optional `workflow_dispatch` `includeTags`), verifies clean DB/WireMock state, scans `build/allure-results/` for secret leaks, and publishes a JUnit step summary.
-3. **`build-allure-report`** — downloads `allure-results`, pulls prior `history/` from GitHub Pages when available, builds the HTML report with Allure CLI `2.36.0` and environment/executor metadata, and re-scans `allure-report/` for secret leaks.
-4. **`deploy-allure-pages`** — deploys the report with trend history to [GitHub Pages](https://sufferhuj.github.io/SettleFlow/) on `push` to `main` or `workflow_dispatch`.
+SettleFlow — фреймворк на Kotlin для автоматизированного тестирования сверки платежей и расчёта выплат продавцам. В репозиторий входит сервис на Ktor, который сопоставляет данные эквайера с проводками внутреннего учёта и рассчитывает сумму выплаты.
+
+Тесты отправляют события через Kafka и сверяют ответы REST API, записи в PostgreSQL и выгрузки отчётов с независимой расчётной моделью. Модель использует `BigDecimal` и работает без запуска сервиса.
+
+## Что проверяется
+
+| Набор | Проверки |
+| --- | --- |
+| [Модульные тесты](framework/) | HTTP-клиенты, подготовка данных, ограничения SQL и расчёт выплат |
+| [Smoke](test-suites/src/test/kotlin/io/github/sufferhuj/settleflow/suites/smoke/) | Готовность сервиса, Kafka, WireMock и доступ к БД только на чтение |
+| [API](test-suites/src/test/kotlin/io/github/sufferhuj/settleflow/suites/api/) | Настройки продавцов, операции с пакетами платежей, права доступа и контракты OpenAPI |
+| [Kafka](test-suites/src/test/kotlin/io/github/sufferhuj/settleflow/suites/kafka/) | Нарушение порядка событий, дубликаты и сверка клиринговых данных с проводками |
+| [Расчёты](test-suites/src/test/kotlin/io/github/sufferhuj/settleflow/suites/settlement/) | Комиссии, резервы, валютное округление, споры, выплаты и выгрузки CSV/XLSX |
+| [Конкурентные запросы](test-suites/src/test/kotlin/io/github/sufferhuj/settleflow/suites/concurrency/) | Конфликтующие изменения и повторное подтверждение выплат |
+| [Сбои](test-suites/src/test/kotlin/io/github/sufferhuj/settleflow/suites/faults/) | Откат транзакций и восстановление при ошибках и таймаутах внешней системы обработки обращений |
+
+## Структура проекта
+
+[Расчётная модель](framework/oracle/) и [сервис](sut/) находятся в отдельных модулях. Интеграционные тесты преобразуют данные в формат модели и проверяют состояние БД через отдельную роль с доступом только на чтение.
+
+```text
+framework/
+  core/        Конфигурация, HTTP на Ktor, маскирование данных и шаги Allure
+  models/      Модели REST и Kafka
+  clients/     Клиенты SettleFlow и WireMock, проверка OpenAPI
+  database/    Запросы к PostgreSQL через jOOQ только на чтение
+  messaging/   Отправка событий в Kafka и ожидание результата в корутинах
+  oracle/      Независимые расчёты и запуск из командной строки
+  testdata/    Фабрики данных и очистка после каждого теста
+test-suites/   Сквозные тесты и общие проверки
+sut/           Сервис на Ktor и миграции БД
+docker/        PostgreSQL, Kafka, WireMock и сервис
+scripts/       Управление стендом, сводки CI и проверка отчётов
+```
+
+[Архитектура](docs/ARCHITECTURE.md) · [Примеры сценариев](ai-qa/examples/) · [Инструменты AI-QA](ai-qa/README.md)
+
+## Быстрый старт
+
+Понадобится JDK 21. Gradle Wrapper уже есть в репозитории. Из корня проекта запустите статический анализ и модульные тесты, затем рассчитайте ожидаемую выплату для примера пакета платежей. Обе команды работают без Docker.
+
+```sh
+./gradlew verifyUnit
+./gradlew :framework:oracle:run --quiet --args="ai-qa/examples/mixed-batch-usd.json"
+```
+
+## Запуск тестов
+
+Запустите Docker с Compose v2. На локальной машине стенд использует порты `8080` (API), `8089` (WireMock), `9092` (Kafka) и `5434` (PostgreSQL). Для изменения настроек скопируйте [.env.example](.env.example) в `.env`. Переменные окружения имеют приоритет.
+
+```sh
+./scripts/sut.sh up
+./gradlew cleanAllure :test-suites:test
+./scripts/sut.sh down
+```
+
+Чтобы запустить только часть тестов, добавьте `"-PincludeTags=smoke,api"` к команде Gradle. **Скрипт `down` удаляет тома стенда.** Используйте отдельное тестовое окружение.
+
+<details>
+<summary>Windows PowerShell</summary>
+
+```powershell
+.\gradlew.bat verifyUnit
+.\gradlew.bat :framework:oracle:run --quiet "--args=ai-qa/examples/mixed-batch-usd.json"
+.\scripts\sut.ps1 up
+.\gradlew.bat cleanAllure :test-suites:test
+.\scripts\sut.ps1 down
+```
+
+</details>
+
+## CI и отчёты
+
+[GitHub Actions](.github/workflows/ci.yml) запускает ktlint, Detekt, модульные тесты, расчётную модель и сквозные тесты в Docker. После прогона CI проверяет, остались ли тестовые данные в PostgreSQL и заглушки в WireMock, а также ищет секреты в результатах Allure и HTML-отчёте.
+
+Скачайте артефакт `allure-report` из конкретного запуска или откройте [опубликованный отчёт для main](https://sufferhuj.github.io/SettleFlow/).

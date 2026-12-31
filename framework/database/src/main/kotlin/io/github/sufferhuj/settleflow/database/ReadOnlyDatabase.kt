@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * 3. `ReadOnlySqlGuard` PostgreSQL-aware lexical check before executing any custom SQL probe.
  */
 class ReadOnlyDatabase(
-    config: EnvConfig = EnvConfig.load(),
+    config: EnvConfig = EnvConfig.shared,
 ) : Closeable {
     private val dataSource: HikariDataSource =
         HikariDataSource(

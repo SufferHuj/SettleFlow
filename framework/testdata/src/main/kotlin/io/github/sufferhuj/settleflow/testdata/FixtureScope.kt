@@ -18,7 +18,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import org.apache.kafka.clients.producer.RecordMetadata
-import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Thread-safe lifecycle fixture ensuring every test creates isolated prerequisite data,
@@ -30,19 +29,19 @@ class FixtureScope(
     private val wireMockApi: WireMockAdminApi = WireMockAdminClient,
     private val kafkaProducerProvider: () -> SettleFlowKafkaProducer = { SettleFlowKafkaProducer.shared },
 ) {
-    private val cleanups = CopyOnWriteArrayList<suspend () -> Unit>()
+    private val cleanups = ArrayDeque<suspend () -> Unit>()
 
+    @Synchronized
     fun onCleanup(action: suspend () -> Unit) {
-        cleanups.add(action)
+        cleanups.addLast(action)
     }
+
+    @Synchronized
+    private fun nextCleanup(): (suspend () -> Unit)? = cleanups.removeLastOrNull()
 
     suspend fun createMerchant(request: CreateMerchantDto = SettlementDataFactory.merchantRequest()): MerchantDto {
         val allureContext = currentCoroutineContext()[CoroutineStepElement] ?: captureAllureContext()
         val merchant = merchantsApi.create(request).body()
-        withContext(allureContext) {
-            Allure.parameter("merchantId", merchant.id)
-            Allure.parameter("merchantCode", merchant.code)
-        }
         onCleanup {
             val response = merchantsApi.delete(merchant.id, expectedStatus = null)
             if (response.status != HttpStatusCode.NoContent && response.status != HttpStatusCode.NotFound) {
@@ -51,6 +50,10 @@ class FixtureScope(
                         "but got ${response.status.value}",
                 )
             }
+        }
+        withContext(allureContext) {
+            Allure.parameter("merchantId", merchant.id)
+            Allure.parameter("merchantCode", merchant.code)
         }
         return merchant
     }
@@ -107,25 +110,21 @@ class FixtureScope(
     ): RecordMetadata = kafkaProducerProvider().publishRaw(topic, key, payload)
 
     suspend fun runCleanups() {
-        val snapshot = cleanups.toList()
         var firstError: Throwable? = null
-        try {
-            withContext(NonCancellable) {
-                snapshot.asReversed().forEach { cleanup ->
-                    try {
-                        cleanup()
-                    } catch (ex: AssertionError) {
-                        firstError = recordError(firstError, ex)
-                    } catch (
-                        @Suppress("TooGenericExceptionCaught")
-                        ex: Exception,
-                    ) {
-                        firstError = recordError(firstError, ex)
-                    }
+        withContext(NonCancellable) {
+            while (true) {
+                val cleanup = nextCleanup() ?: break
+                try {
+                    cleanup()
+                } catch (ex: AssertionError) {
+                    firstError = recordError(firstError, ex)
+                } catch (
+                    @Suppress("TooGenericExceptionCaught")
+                    ex: Exception,
+                ) {
+                    firstError = recordError(firstError, ex)
                 }
             }
-        } finally {
-            cleanups.clear()
         }
         firstError?.let { throw it }
     }
@@ -137,7 +136,7 @@ class FixtureScope(
         if (current == null) {
             return next
         }
-        current.addSuppressed(next)
+        if (current !== next) current.addSuppressed(next)
         return current
     }
 }
@@ -151,7 +150,7 @@ suspend fun <T> withFixture(
     val bodyError = bodyResult.exceptionOrNull()
     val cleanupError = cleanupResult.exceptionOrNull()
     if (bodyError != null) {
-        if (cleanupError != null) bodyError.addSuppressed(cleanupError)
+        if (cleanupError != null && cleanupError !== bodyError) bodyError.addSuppressed(cleanupError)
         throw bodyError
     }
     if (cleanupError != null) {

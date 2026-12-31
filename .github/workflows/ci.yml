@@ -126,6 +126,7 @@ jobs:
         run: ./scripts/sut.sh up
 
       - name: Run E2E test suite
+        id: run-e2e
         env:
           INCLUDE_TAGS: ${{ steps.run-meta.outputs.include_tags }}
         run: |
@@ -138,7 +139,7 @@ jobs:
           ./gradlew "${gradle_args[@]}"
 
       - name: Verify zero leftover PostgreSQL rows and WireMock stubs
-        if: success()
+        if: "!cancelled() && steps.run-e2e.outcome != 'skipped'"
         run: |
           set -euo pipefail
           echo "Checking PostgreSQL domain tables via read-only role (${POSTGRES_RO_USER})..."
@@ -216,11 +217,12 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          if [[ -d build/allure-results ]] && [[ -n "$(ls -A build/allure-results)" ]]; then
+          if compgen -G "build/allure-results/*-result.json" > /dev/null; then
             echo "has_results=true" >> "${GITHUB_OUTPUT}"
           else
             echo "has_results=false" >> "${GITHUB_OUTPUT}"
-            echo "No build/allure-results directory/files present."
+            echo "::error::No Allure test results found in build/allure-results."
+            exit 1
           fi
 
       - name: Scan build/allure-results for secret leaks
@@ -235,7 +237,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: allure-results
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
           path: build/allure-results
 

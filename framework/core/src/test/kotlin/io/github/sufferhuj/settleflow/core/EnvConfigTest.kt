@@ -71,4 +71,17 @@ class EnvConfigTest {
             EnvConfig.load(missing, mapOf("HTTP_MAX_RESPONSE_BYTES" to "0"))
         }.message shouldContain "HTTP_MAX_RESPONSE_BYTES"
     }
+
+    @Test
+    fun `rejects unsafe endpoints without echoing the supplied value`() {
+        val missing = tempDir.resolve("none.env")
+        mapOf(
+            "SETTLEFLOW_BASE_URL" to "https://user:private-value@localhost",
+            "WIREMOCK_ADMIN_URL" to "http://localhost?token=private-value",
+        ).forEach { (key, endpoint) ->
+            val error = shouldThrow<IllegalArgumentException> { EnvConfig.load(missing, mapOf(key to endpoint)) }
+            error.message shouldContain key
+            error.message shouldNotContain "private-value"
+        }
+    }
 }

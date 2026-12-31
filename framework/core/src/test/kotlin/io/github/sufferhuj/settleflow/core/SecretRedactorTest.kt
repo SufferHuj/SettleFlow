@@ -95,12 +95,18 @@ class SecretRedactorTest {
     }
 
     @Test
-    fun `falls back to text redaction on malformed json`() {
+    fun `omits malformed JSON from reports`() {
         val broken = """{"password":"broken_secret","api_key":"ak_broken", "note":"Bearer b_tok"""
         val scrubbed = SecretRedactor.redactBody(broken)
         scrubbed shouldNotContain "broken_secret"
         scrubbed shouldNotContain "ak_broken"
         scrubbed shouldNotContain "b_tok"
         scrubbed shouldContain "[REDACTED]"
+    }
+
+    @Test
+    fun `incomplete JSON strings never expose the unparsed secret prefix`() {
+        val broken = """{"password":"unclosed-secret"""
+        SecretRedactor.redactBody(broken) shouldBe "[REDACTED]"
     }
 }

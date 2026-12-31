@@ -5,14 +5,21 @@ plugins {
 }
 
 dependencies {
-    implementation(projects.framework.core)
-    implementation(projects.framework.models)
-    implementation(projects.framework.oracle)
-    implementation(projects.framework.clients)
-    implementation(projects.framework.database)
-    implementation(projects.framework.messaging)
-    implementation(projects.framework.testdata)
-    implementation(platform(libs.allure.bom))
-    implementation(libs.allure.jupiter)
-    implementation(libs.poi.ooxml)
+    testImplementation(projects.framework.core)
+    testImplementation(projects.framework.models)
+    testImplementation(projects.framework.oracle)
+    testImplementation(projects.framework.clients)
+    testImplementation(projects.framework.database)
+    testImplementation(projects.framework.messaging)
+    testImplementation(projects.framework.testdata)
+    testImplementation(platform(libs.allure.bom))
+    testImplementation(libs.allure.jupiter)
+    testImplementation(libs.poi.ooxml)
+}
+
+// The state of the Docker services is not a Gradle input.
+tasks.test {
+    outputs.upToDateWhen { false }
+    outputs.doNotCacheIf("Requires a live SettleFlow environment") { true }
+    mustRunAfter(":cleanAllure")
 }

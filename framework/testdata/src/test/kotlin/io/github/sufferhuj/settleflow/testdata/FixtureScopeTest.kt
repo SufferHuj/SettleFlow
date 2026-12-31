@@ -225,4 +225,19 @@ class FixtureScopeTest {
             Allure.setLifecycle(previousLifecycle)
         }
     }
+
+    @Test
+    fun `cleanup registered during teardown is never silently discarded`() =
+        runTest {
+            val scope = FixtureScope()
+            val executed = mutableListOf<String>()
+            scope.onCleanup { executed.add("first") }
+            scope.onCleanup {
+                executed.add("second")
+                scope.onCleanup { executed.add("nested") }
+            }
+            scope.runCleanups()
+            scope.runCleanups()
+            executed.shouldContainExactly("second", "nested", "first")
+        }
 }
