@@ -11,9 +11,6 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
-import io.ktor.client.request.head
-import io.ktor.client.request.options
-import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.request.url
 import io.ktor.http.ContentType
@@ -76,7 +73,7 @@ class KtorClientFactoryTest {
     }
 
     @Test
-    fun `retries idempotent GET HEAD OPTIONS on 502 503 504 and IOException`() =
+    fun `GET retries an IOException and then a 502 response`() =
         runTest {
             val hits = AtomicInteger(0)
             val engine =
@@ -96,13 +93,17 @@ class KtorClientFactoryTest {
                 .create(KtorClientFactory.ClientOptions("http://localhost:8080", 1_000, 2_000, engine = engine))
                 .use { client ->
                     val (_, _, body) =
-                        KtorClientFactory.executeWithPolicy(HttpMethod.Get, expectedStatus = HttpStatusCode.OK) {
-                            client.get("healthz")
+                        KtorClientFactory.executePrepared(client, HttpMethod.Get, expectedStatus = HttpStatusCode.OK) {
+                            url("healthz")
                         }
                     hits.get() shouldBe 3
                     body shouldBe """{"status":"UP"}"""
                 }
+        }
 
+    @Test
+    fun `HEAD retries a 504 response`() =
+        runTest {
             val headHits = AtomicInteger(0)
             val headEngine =
                 MockEngine {
@@ -115,12 +116,16 @@ class KtorClientFactoryTest {
             KtorClientFactory
                 .create(KtorClientFactory.ClientOptions("http://localhost:8080", 1_000, 2_000, engine = headEngine))
                 .use { client ->
-                    KtorClientFactory.executeWithPolicy(HttpMethod.Head, expectedStatus = HttpStatusCode.OK) {
-                        client.head("healthz")
+                    KtorClientFactory.executePrepared(client, HttpMethod.Head, expectedStatus = HttpStatusCode.OK) {
+                        url("healthz")
                     }
                     headHits.get() shouldBe 2
                 }
+        }
 
+    @Test
+    fun `OPTIONS retries a 503 response`() =
+        runTest {
             val optHits = AtomicInteger(0)
             val optEngine =
                 MockEngine {
@@ -133,8 +138,12 @@ class KtorClientFactoryTest {
             KtorClientFactory
                 .create(KtorClientFactory.ClientOptions("http://localhost:8080", 1_000, 2_000, engine = optEngine))
                 .use { client ->
-                    KtorClientFactory.executeWithPolicy(HttpMethod.Options, expectedStatus = HttpStatusCode.NoContent) {
-                        client.options("healthz")
+                    KtorClientFactory.executePrepared(
+                        client,
+                        HttpMethod.Options,
+                        expectedStatus = HttpStatusCode.NoContent,
+                    ) {
+                        url("healthz")
                     }
                     optHits.get() shouldBe 2
                 }
@@ -159,13 +168,17 @@ class KtorClientFactoryTest {
                 .create(KtorClientFactory.ClientOptions("http://localhost:8080", 1_000, 2_000, engine = engine))
                 .use { client ->
                     shouldThrow<AssertionError> {
-                        KtorClientFactory.executeWithPolicy(HttpMethod.Post, expectedStatus = HttpStatusCode.Created) {
-                            client.post("api/v1/merchants")
+                        KtorClientFactory.executePrepared(
+                            client,
+                            HttpMethod.Post,
+                            expectedStatus = HttpStatusCode.Created,
+                        ) {
+                            url("api/v1/merchants")
                         }
                     }
                     val (res, _, body) =
-                        KtorClientFactory.executeWithPolicy(HttpMethod.Get, expectedStatus = null) {
-                            client.get("healthz")
+                        KtorClientFactory.executePrepared(client, HttpMethod.Get, expectedStatus = null) {
+                            url("healthz")
                         }
                     res.status shouldBe HttpStatusCode.InternalServerError
                     body shouldBe "boom"
@@ -187,12 +200,13 @@ class KtorClientFactoryTest {
                 .create(KtorClientFactory.ClientOptions("http://localhost:8080", 1_000, 2_000, engine = engine))
                 .use { client ->
                     shouldThrow<AssertionError> {
-                        KtorClientFactory.executeWithPolicy(
+                        KtorClientFactory.executePrepared(
+                            client,
                             HttpMethod.Get,
                             expectedStatus = HttpStatusCode.OK,
                             maxRetries = 1,
                         ) {
-                            client.get("healthz")
+                            url("healthz")
                         }
                     }
                     hits.get() shouldBe 2
@@ -295,23 +309,24 @@ class KtorClientFactoryTest {
                         .create(KtorClientFactory.ClientOptions("http://localhost:8080", 1_000, 2_000, engine = engine))
                         .use { client ->
                             val (_, bytes, text) =
-                                KtorClientFactory.executeWithPolicy(
+                                KtorClientFactory.executePrepared(
+                                    client,
                                     HttpMethod.Get,
                                     expectedStatus = HttpStatusCode.OK,
                                 ) {
-                                    client.get("export.xlsx")
+                                    url("export.xlsx")
                                 }
                             bytes shouldBe binaryBytes
                             text shouldBe ""
 
-                            KtorClientFactory.executeWithPolicy(
+                            KtorClientFactory.executePrepared(
+                                client,
                                 HttpMethod.Post,
                                 expectedStatus = HttpStatusCode.Created,
                             ) {
-                                client.post("api/v1/merchants") {
-                                    contentType(ContentType.Application.Json)
-                                    setBody("""{"password":"req_secret","amount":50.00}""")
-                                }
+                                url("api/v1/merchants")
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"password":"req_secret","amount":50.00}""")
                             }
                         }
                 }
@@ -325,5 +340,26 @@ class KtorClientFactoryTest {
             postLog shouldNotContain "res_secret"
             postLog shouldContain "50.00"
             postLog shouldContain "100.00"
+        }
+
+    @Test
+    fun `returns the first redirect without sending a second request`() =
+        runTest {
+            val hits = AtomicInteger()
+            val engine =
+                MockEngine {
+                    if (hits.incrementAndGet() == 1) {
+                        respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "/next"))
+                    } else {
+                        respond("unexpected")
+                    }
+                }
+            KtorClientFactory
+                .create(KtorClientFactory.ClientOptions("http://localhost:8080", 1_000, 2_000, engine = engine))
+                .use { client ->
+                    val (response) = KtorClientFactory.executePrepared(client, HttpMethod.Get) { url("start") }
+                    response.status shouldBe HttpStatusCode.Found
+                    hits.get() shouldBe 1
+                }
         }
 }

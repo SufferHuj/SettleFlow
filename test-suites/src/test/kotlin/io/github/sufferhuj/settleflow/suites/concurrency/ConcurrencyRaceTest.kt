@@ -32,6 +32,7 @@ import io.github.sufferhuj.settleflow.suites.assertions.shouldEqualDecimalString
 import io.github.sufferhuj.settleflow.suites.support.SuiteEnvironment
 import io.github.sufferhuj.settleflow.suites.support.toAcquirerLeg
 import io.github.sufferhuj.settleflow.suites.support.toLedgerLeg
+import io.github.sufferhuj.settleflow.suites.support.toMerchantPolicy
 import io.github.sufferhuj.settleflow.testdata.FixtureScope
 import io.github.sufferhuj.settleflow.testdata.SettlementDataFactory
 import io.kotest.assertions.assertSoftly
@@ -131,7 +132,7 @@ class ConcurrencyRaceTest {
             val oracle =
                 SettleFlowOracle.evaluate(
                     OracleScenarioInput(
-                        policy = SuiteEnvironment.defaultPolicy(merchant),
+                        policy = merchant.toMerchantPolicy(),
                         acquirerEvents = listOf(clearing.toAcquirerLeg()),
                         ledgerPostings = listOf(ledger.toLedgerLeg()),
                     ),
@@ -504,7 +505,7 @@ class ConcurrencyRaceTest {
         val oracle =
             SettleFlowOracle.evaluate(
                 OracleScenarioInput(
-                    policy = SuiteEnvironment.defaultPolicy(merchant),
+                    policy = merchant.toMerchantPolicy(),
                     acquirerEvents = listOf(clearing.toAcquirerLeg()),
                     ledgerPostings = listOf(ledger.toLedgerLeg()),
                 ),

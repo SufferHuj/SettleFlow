@@ -33,7 +33,10 @@ suspend fun <T> awaitUntil(
     }
     throw AssertionError(
         buildTimeoutMessage(description, timeout, state),
-        state.lastError,
+        state.lastError?.let { error ->
+            // Keep the failing call site without attaching the unredacted exception chain.
+            IllegalStateException(error::class.simpleName).apply { stackTrace = error.stackTrace }
+        },
     )
 }
 
@@ -120,13 +123,14 @@ private fun <T> buildTimeoutMessage(
     state: PollState<T>,
 ): String =
     buildString {
-        append("Timed out after $timeout (${state.attempts} attempt(s)) waiting for: $description")
+        append("Timed out after $timeout (${state.attempts} attempt(s)) waiting for: ")
+        append(SecretRedactor.redactText(description))
         if (state.hasValue) {
             append(" (last=${SecretRedactor.redactBody(state.lastValue.toString())})")
         }
         val err = state.lastError
         if (err != null) {
-            val detail = err.message?.let { msg -> SecretRedactor.redactText(msg) }.orEmpty()
+            val detail = err.message?.let { msg -> SecretRedactor.redactBody(msg) }.orEmpty()
             append(" (lastError=${err::class.simpleName}: $detail)")
         }
     }

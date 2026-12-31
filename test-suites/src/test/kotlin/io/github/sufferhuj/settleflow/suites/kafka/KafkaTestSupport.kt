@@ -19,6 +19,7 @@ import io.github.sufferhuj.settleflow.oracle.SettleFlowOracle
 import io.github.sufferhuj.settleflow.suites.support.SuiteEnvironment
 import io.github.sufferhuj.settleflow.suites.support.toAcquirerLeg
 import io.github.sufferhuj.settleflow.suites.support.toLedgerLeg
+import io.github.sufferhuj.settleflow.suites.support.toMerchantPolicy
 import io.github.sufferhuj.settleflow.testdata.FixtureScope
 import io.github.sufferhuj.settleflow.testdata.SettlementDataFactory
 import io.kotest.assertions.withClue
@@ -121,7 +122,7 @@ internal fun evaluateKafkaOracle(
 ): OracleBatchExpectation =
     SettleFlowOracle.evaluate(
         OracleScenarioInput(
-            policy = SuiteEnvironment.defaultPolicy(merchant),
+            policy = merchant.toMerchantPolicy(),
             acquirerEvents = acquirerEvents.map(AcquirerClearingMessage::toAcquirerLeg),
             ledgerPostings = ledgerPostings.map(LedgerPostingMessage::toLedgerLeg),
         ),

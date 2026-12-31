@@ -38,7 +38,7 @@ object KtorClientFactory {
     private const val BAD_GATEWAY = 502
     private const val SERVICE_UNAVAILABLE = 503
     private const val GATEWAY_TIMEOUT = 504
-    private const val MAX_REQUEST_BODY_LOG_BYTES = 64 * 1024
+    private const val MAX_REQUEST_BODY_LOG_CHARS = 64 * 1024
 
     val IDEMPOTENT_METHODS: Set<HttpMethod> = setOf(HttpMethod.Get, HttpMethod.Head, HttpMethod.Options)
     val TRANSIENT_STATUSES: Set<Int> = setOf(BAD_GATEWAY, SERVICE_UNAVAILABLE, GATEWAY_TIMEOUT)
@@ -101,12 +101,26 @@ object KtorClientFactory {
             }
         }
 
+    fun create(
+        baseUrl: String,
+        config: EnvConfig = EnvConfig.shared,
+    ): HttpClient =
+        create(
+            ClientOptions(
+                baseUrl = baseUrl,
+                connectTimeoutMs = config.httpConnectTimeoutMs,
+                requestTimeoutMs = config.httpRequestTimeoutMs,
+                maxResponseBytes = config.httpMaxResponseBytes,
+            ),
+        )
+
     fun create(options: ClientOptions): HttpClient {
         require(options.maxResponseBytes > 0L) {
             "maxResponseBytes must be positive, got ${options.maxResponseBytes}"
         }
         val configure: HttpClientConfig<*>.() -> Unit = {
             expectSuccess = false
+            followRedirects = false
             install(ContentNegotiation) {
                 register(ContentType.Application.Json, JacksonConverter(JsonMapper.shared))
             }
@@ -149,19 +163,17 @@ object KtorClientFactory {
     ): Triple<HttpResponse, ByteArray, String> {
         require(maxResponseBytes > 0L) { "maxResponseBytes must be positive, got $maxResponseBytes" }
         require(maxRetries >= 0) { "maxRetries must be non-negative, got $maxRetries" }
-        val attempts = if (method in IDEMPOTENT_METHODS) maxRetries + 1 else 1
-        var lastIoError: IOException? = null
+        val retries = if (method in IDEMPOTENT_METHODS) maxRetries else 0
         var attempt = 0
-        while (attempt < attempts) {
-            attempt++
+        while (true) {
             try {
                 val result =
                     client
                         .prepareRequest {
-                            this.method = method
                             requestBuilder()
+                            this.method = method
                         }.execute { response ->
-                            if (shouldRetry(method, response.status.value) && attempt < attempts) {
+                            if (shouldRetry(method, response.status.value) && attempt < retries) {
                                 response.bodyAsChannel().cancel()
                                 null
                             } else {
@@ -169,34 +181,12 @@ object KtorClientFactory {
                             }
                         }
                 if (result != null) return result
-                delay(RETRY_DELAY_MS * attempt)
             } catch (ex: IOException) {
-                lastIoError = ex
-                if (method !in IDEMPOTENT_METHODS || attempt >= attempts) {
-                    throw ex
-                }
-                delay(RETRY_DELAY_MS * attempt)
+                if (attempt >= retries) throw ex
             }
+            attempt++
+            delay(RETRY_DELAY_MS * attempt)
         }
-        throw lastIoError ?: IOException("Request failed after $attempts attempt(s)")
-    }
-
-    /**
-     * Policy wrapper retained for callers passing a custom `callBlock`. Prefer [executePrepared]
-     * for streaming safety against unbounded chunked responses without `Content-Length`.
-     */
-    suspend fun executeWithPolicy(
-        method: HttpMethod,
-        maxResponseBytes: Long = DEFAULT_MAX_BYTES,
-        expectedStatus: HttpStatusCode? = null,
-        maxRetries: Int = DEFAULT_MAX_RETRIES,
-        callBlock: suspend () -> HttpResponse,
-    ): Triple<HttpResponse, ByteArray, String> {
-        require(maxResponseBytes > 0L) { "maxResponseBytes must be positive, got $maxResponseBytes" }
-        require(maxRetries >= 0) { "maxRetries must be non-negative, got $maxRetries" }
-        val attempts = if (method in IDEMPOTENT_METHODS) maxRetries + 1 else 1
-        val response = executeWithRetries(method, attempts, callBlock)
-        return finalizeResponse(method, response, maxResponseBytes, expectedStatus)
     }
 
     private suspend fun finalizeResponse(
@@ -228,33 +218,6 @@ object KtorClientFactory {
             )
         }
         return Triple(response, bytes, text)
-    }
-
-    private suspend fun executeWithRetries(
-        method: HttpMethod,
-        attempts: Int,
-        callBlock: suspend () -> HttpResponse,
-    ): HttpResponse {
-        var lastIoError: IOException? = null
-        var attempt = 0
-        while (attempt < attempts) {
-            attempt++
-            try {
-                val response = callBlock()
-                if (!shouldRetry(method, response.status.value) || attempt >= attempts) {
-                    return response
-                }
-                response.bodyAsChannel().cancel()
-                delay(RETRY_DELAY_MS * attempt)
-            } catch (ex: IOException) {
-                lastIoError = ex
-                if (method !in IDEMPOTENT_METHODS || attempt >= attempts) {
-                    throw ex
-                }
-                delay(RETRY_DELAY_MS * attempt)
-            }
-        }
-        throw lastIoError ?: IOException("Request failed after $attempts attempt(s)")
     }
 
     private suspend fun enforceContentLengthCap(
@@ -364,15 +327,12 @@ object KtorClientFactory {
         }
     }
 
-    private fun redactClippedBody(raw: String): String {
-        val clipped =
-            if (raw.length > MAX_REQUEST_BODY_LOG_BYTES) {
-                raw.substring(0, MAX_REQUEST_BODY_LOG_BYTES) + "...<truncated>"
-            } else {
-                raw
-            }
-        return SecretRedactor.redactBody(clipped)
-    }
+    private fun redactClippedBody(raw: String): String =
+        if (raw.length > MAX_REQUEST_BODY_LOG_CHARS) {
+            "<request body omitted: ${raw.length} characters>"
+        } else {
+            SecretRedactor.redactBody(raw)
+        }
 
     private fun registerManagedClient(client: HttpClient) {
         managedClients.removeIf { ref -> ref.get() == null }

@@ -1,5 +1,6 @@
 package io.github.sufferhuj.settleflow.core
 
+import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -45,6 +46,8 @@ data class EnvConfig(
         private const val DEFAULT_MAX_RESPONSE_BYTES = 16L * 1024L * 1024L
         private val EXPORT_PREFIX_REGEX = Regex("""^export\s+""")
 
+        val shared: EnvConfig by lazy { load() }
+
         fun load(
             envFile: Path = Path.of(".env"),
             systemEnv: Map<String, String> = System.getenv(),
@@ -75,8 +78,9 @@ data class EnvConfig(
                     get("HTTP_MAX_RESPONSE_BYTES", DEFAULT_MAX_RESPONSE_BYTES.toString()),
                 )
             return EnvConfig(
-                settleflowBaseUrl = get("SETTLEFLOW_BASE_URL", "http://localhost:8080").trimEnd('/'),
-                wiremockAdminUrl = get("WIREMOCK_ADMIN_URL", "http://localhost:8089").trimEnd('/'),
+                settleflowBaseUrl =
+                    endpoint("SETTLEFLOW_BASE_URL", get("SETTLEFLOW_BASE_URL", "http://localhost:8080")),
+                wiremockAdminUrl = endpoint("WIREMOCK_ADMIN_URL", get("WIREMOCK_ADMIN_URL", "http://localhost:8089")),
                 postgresHost = get("POSTGRES_HOST", "localhost"),
                 postgresPort = port,
                 postgresDb = get("POSTGRES_DB", "settleflow"),
@@ -101,6 +105,23 @@ data class EnvConfig(
                 .filter { line -> '=' in line }
                 .mapNotNull { line -> parseEnvEntry(line) }
                 .toMap()
+        }
+
+        private fun endpoint(
+            name: String,
+            raw: String,
+        ): String {
+            val uri = runCatching { URI(raw.trim()) }.getOrNull()
+            require(
+                uri != null &&
+                    uri.scheme?.lowercase() in setOf("http", "https") &&
+                    uri.host != null &&
+                    uri.userInfo == null &&
+                    uri.query == null &&
+                    uri.fragment == null &&
+                    (uri.port == -1 || uri.port in MIN_PORT..MAX_PORT),
+            ) { "$name must be an HTTP(S) base URL without credentials, query or fragment" }
+            return uri.toString().trimEnd('/')
         }
 
         private fun parsePort(raw: String): Int {

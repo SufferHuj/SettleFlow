@@ -30,7 +30,7 @@ import java.util.TreeMap
  */
 open class SettleFlowApiBase(
     private val clientProvider: () -> HttpClient = { sharedClient },
-    private val maxResponseBytesProvider: () -> Long = { sharedConfig.httpMaxResponseBytes },
+    private val maxResponseBytesProvider: () -> Long = { EnvConfig.shared.httpMaxResponseBytes },
 ) {
     protected val client: HttpClient
         get() = clientProvider()
@@ -117,27 +117,6 @@ open class SettleFlowApiBase(
         }
 
     companion object {
-        private val sharedConfig: EnvConfig by lazy { EnvConfig.load() }
-
-        @Volatile
-        private var sharedClientInitialized = false
-
-        private val sharedClient: HttpClient by lazy {
-            sharedClientInitialized = true
-            KtorClientFactory.create(
-                KtorClientFactory.ClientOptions(
-                    baseUrl = sharedConfig.settleflowBaseUrl,
-                    connectTimeoutMs = sharedConfig.httpConnectTimeoutMs,
-                    requestTimeoutMs = sharedConfig.httpRequestTimeoutMs,
-                    maxResponseBytes = sharedConfig.httpMaxResponseBytes,
-                ),
-            )
-        }
-
-        fun closeSharedClient() {
-            if (sharedClientInitialized) {
-                sharedClient.close()
-            }
-        }
+        private val sharedClient by lazy { KtorClientFactory.create(EnvConfig.shared.settleflowBaseUrl) }
     }
 }

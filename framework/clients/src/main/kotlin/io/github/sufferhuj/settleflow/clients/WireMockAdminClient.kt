@@ -264,20 +264,9 @@ open class WireMockAdminApi(
 
 object WireMockAdminClient : WireMockAdminApi(
     clientProvider = { WireMockClientHolder.client },
-    maxResponseBytesProvider = { WireMockClientHolder.config.httpMaxResponseBytes },
+    maxResponseBytesProvider = { EnvConfig.shared.httpMaxResponseBytes },
 )
 
 private object WireMockClientHolder {
-    val config: EnvConfig by lazy { EnvConfig.load() }
-
-    val client: HttpClient by lazy {
-        KtorClientFactory.create(
-            KtorClientFactory.ClientOptions(
-                baseUrl = config.wiremockAdminUrl,
-                connectTimeoutMs = config.httpConnectTimeoutMs,
-                requestTimeoutMs = config.httpRequestTimeoutMs,
-                maxResponseBytes = config.httpMaxResponseBytes,
-            ),
-        )
-    }
+    val client by lazy { KtorClientFactory.create(EnvConfig.shared.wiremockAdminUrl) }
 }
